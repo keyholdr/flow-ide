@@ -68,7 +68,6 @@ Keyboard: `Enter` sends, `Shift+Enter` adds a newline, `Esc` stops the partner, 
 npm install
 npm run mock -- --no-open &      # flow server with the mock partner on :4317
 npm run dev                      # Vite UI on :5173, proxied to the server
-npm test                         # bridge tests against a fake app-server
 npm run typecheck
 ```
 
