@@ -12,6 +12,22 @@ export interface AgentStatus {
   account: string | null;
   box: string;
   cwd: string | null;
+  models: ModelOption[];
+}
+
+export interface ModelOption {
+  id: string;
+  name: string;
+  description: string;
+  tiers: { id: string; name: string }[];
+  efforts: string[];
+  defaultEffort: string | null;
+}
+
+export interface AgentSettings {
+  model?: string;
+  tier?: string | null;
+  effort?: string | null;
 }
 
 export type TimelineItem =
@@ -88,6 +104,7 @@ export type ClientMessage =
   | { type: "send"; text: string }
   | { type: "interrupt" }
   | { type: "login" }
+  | { type: "settings"; settings: AgentSettings }
   | { type: "job/cancel"; jobId: string }
   | { type: "fs/search"; reqId: string; query: string }
   | { type: "fs/read"; reqId: string; path: string };

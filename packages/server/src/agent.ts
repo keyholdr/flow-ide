@@ -1,4 +1,4 @@
-import type { AgentStatus, FileChange, LoginPrompt, TimelineItem } from "./protocol.js";
+import type { AgentSettings, AgentStatus, FileChange, LoginPrompt, TimelineItem } from "./protocol.js";
 
 export interface FlowTool {
   name: string;
@@ -28,6 +28,7 @@ export interface Agent {
   deliver(text: string): Promise<void>;
   interrupt(): Promise<void>;
   login(): Promise<void>;
+  configure(settings: AgentSettings): Promise<void>;
   searchFiles(query: string): Promise<string[]>;
   readFile(path: string): Promise<string>;
   exec(command: string, cwd: string | null, onOutput: (chunk: string) => void): ExecHandle;

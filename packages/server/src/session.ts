@@ -23,6 +23,7 @@ export class Session {
         effort: null,
         account: null,
         cwd: null,
+        models: [],
         ...initialStatus,
       },
       timeline: [],
@@ -92,6 +93,9 @@ export class Session {
         return;
       case "login":
         await this.agent.login().catch((e) => this.upsert(notice(`Sign-in failed: ${e.message ?? e}`, "error")));
+        return;
+      case "settings":
+        await this.agent.configure(msg.settings).catch((e) => this.upsert(notice(String(e?.message ?? e), "error")));
         return;
       case "job/cancel":
         this.jobs.cancel(msg.jobId);

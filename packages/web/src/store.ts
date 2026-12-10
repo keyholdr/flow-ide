@@ -15,6 +15,7 @@ const empty: State = {
     account: null,
     box: "",
     cwd: null,
+    models: [],
   },
   timeline: [],
   jobs: [],

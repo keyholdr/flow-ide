@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import type { Agent, AgentEvents, ExecHandle, FlowTool } from "./agent.js";
 import { PARTNER_INSTRUCTIONS } from "./agent.js";
 import type { Box } from "./box.js";
-import type { FileChange, TimelineItem } from "./protocol.js";
+import type { AgentSettings, FileChange, ModelOption, TimelineItem } from "./protocol.js";
 import { RpcClient, RpcError } from "./rpc.js";
 
 export interface CodexOptions {
@@ -110,34 +110,71 @@ export class CodexAgent implements Agent {
     });
   }
 
+  private catalog: any[] = [];
+  private current: { model: string | undefined; tier: string | null; effort: string | null } = { model: undefined, tier: null, effort: null };
+
   private async chooseModel(): Promise<{ model: string | undefined; tier: string | null; effort: string | undefined }> {
     const rpc = this.requireRpc();
-    let models: any[] = [];
     try {
       const res: any = await rpc.request("model/list", { limit: 100 });
-      models = res.data ?? res.models ?? res.items ?? [];
+      this.catalog = res.data ?? res.models ?? res.items ?? [];
     } catch {
     }
-    const model = this.opts.model ? models.find((m) => m.id === this.opts.model || m.model === this.opts.model) : models.find((m) => m.isDefault);
+    const model = this.opts.model ? this.findModel(this.opts.model) : this.catalog.find((m) => m.isDefault);
     const modelId: string | undefined = this.opts.model ?? model?.model ?? model?.id;
-    const tiers: { id: string; name: string }[] = model?.serviceTiers ?? [];
-
-    const want = this.opts.tier.toLowerCase();
-    let tier: string | null = null;
-    if (want !== "default") {
-      const norm = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
-      const match = (w: string) => tiers.find((t) => norm(t.id) === w || norm(t.name) === w);
-      const picked = match(want) ?? (want === "ultrafast" ? match("fast") : undefined);
-      if (picked) {
-        tier = picked.id;
-        if (norm(picked.id) !== want) this.ev.item(notice(`${this.opts.tier} isn't offered for ${modelId}; using ${picked.name}.`, "warn"));
-      } else if (tiers.length === 0 && models.length === 0) {
-        tier = want === "ultrafast" ? "ultrafast" : want;
-      } else {
-        this.ev.item(notice(`${modelId ?? "This model"} has no ${this.opts.tier} tier; using standard speed.`, "warn"));
-      }
-    }
+    const tier = this.resolveTier(model, this.opts.tier, true);
+    this.current = { model: modelId, tier, effort: this.opts.effort ?? null };
+    this.ev.status({ models: this.modelOptions() });
     return { model: modelId, tier, effort: this.opts.effort };
+  }
+
+  private findModel(id: string | undefined): any {
+    return this.catalog.find((m) => m.id === id || m.model === id);
+  }
+
+  private resolveTier(model: any, wanted: string, announce: boolean): string | null {
+    const want = wanted.toLowerCase().replace(/[^a-z]/g, "");
+    if (want === "default" || want === "standard" || want === "") return null;
+    const tiers: { id: string; name: string }[] = model?.serviceTiers ?? [];
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
+    const match = (w: string) => tiers.find((t) => norm(t.id) === w || norm(t.name) === w);
+    const picked = match(want) ?? (want === "ultrafast" ? match("fast") : undefined);
+    const name = model?.displayName ?? model?.model ?? "This model";
+    if (picked) {
+      if (announce && norm(picked.id) !== want && norm(picked.name) !== want) this.ev.item(notice(`${wanted} isn't offered for ${name}; using ${picked.name}.`, "warn"));
+      return picked.id;
+    }
+    if (!model && this.catalog.length === 0) return want;
+    if (announce) this.ev.item(notice(`${name} has no ${wanted} tier; using standard speed.`, "warn"));
+    return null;
+  }
+
+  private modelOptions(): ModelOption[] {
+    return this.catalog
+      .filter((m) => !m.hidden)
+      .map((m) => ({
+        id: m.model ?? m.id,
+        name: m.displayName ?? m.model ?? m.id,
+        description: m.description ?? "",
+        tiers: (m.serviceTiers ?? []).map((t: any) => ({ id: t.id, name: t.name })),
+        efforts: (m.supportedReasoningEfforts ?? []).map((e: any) => e.reasoningEffort),
+        defaultEffort: m.defaultReasoningEffort ?? null,
+      }));
+  }
+
+  async configure(settings: AgentSettings): Promise<void> {
+    const next = { ...this.current };
+    if (settings.model !== undefined && settings.model !== next.model) {
+      next.model = settings.model;
+      const m = this.findModel(settings.model);
+      const prevTier = this.findModel(this.current.model)?.serviceTiers?.find((t: any) => t.id === this.current.tier);
+      next.tier = prevTier ? this.resolveTier(m, prevTier.name, false) ?? this.resolveTier(m, prevTier.id, false) : null;
+      if (next.effort && m?.supportedReasoningEfforts && !m.supportedReasoningEfforts.some((e: any) => e.reasoningEffort === next.effort)) next.effort = null;
+    }
+    if (settings.tier !== undefined) next.tier = settings.tier;
+    if (settings.effort !== undefined) next.effort = settings.effort;
+    this.current = next;
+    this.ev.status({ model: next.model ?? null, serviceTier: next.tier, effort: next.effort });
   }
 
   async send(text: string, clientId: string): Promise<void> {
@@ -171,7 +208,9 @@ export class CodexAgent implements Agent {
       threadId: this.threadId,
       input,
       clientUserMessageId: clientId,
-      effort: this.opts.effort ?? null,
+      model: this.current.model ?? null,
+      serviceTier: this.current.tier,
+      effort: this.current.effort,
     });
     if (res?.turn?.id && res.turn.status === "inProgress") this.activeTurnId = res.turn.id;
   }

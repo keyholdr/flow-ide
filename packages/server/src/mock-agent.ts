@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import type { Agent, AgentEvents, ExecHandle, FlowTool } from "./agent.js";
+import type { AgentSettings, AgentStatus } from "./protocol.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -23,6 +24,10 @@ export class MockAgent implements Agent {
       connection: "ready",
       detail: null,
       model: "mock-instant",
+      models: [
+        { id: "mock-instant", name: "Mock Instant", description: "", tiers: [{ id: "ultrafast", name: "Ultrafast" }, { id: "fast", name: "Fast" }], efforts: ["low", "medium", "high"], defaultEffort: "low" },
+        { id: "mock-deep", name: "Mock Deep", description: "", tiers: [{ id: "fast", name: "Fast" }], efforts: ["medium", "high", "xhigh"], defaultEffort: "high" },
+      ],
       serviceTier: "ultrafast",
       effort: "low",
       account: "offline",
@@ -31,6 +36,14 @@ export class MockAgent implements Agent {
   }
 
   async login(): Promise<void> {}
+
+  async configure(settings: AgentSettings): Promise<void> {
+    const patch: Partial<AgentStatus> = {};
+    if (settings.model !== undefined) patch.model = settings.model;
+    if (settings.tier !== undefined) patch.serviceTier = settings.tier;
+    if (settings.effort !== undefined) patch.effort = settings.effort;
+    this.ev.status(patch);
+  }
 
   async send(text: string): Promise<void> {
     if (this.turn) {

@@ -123,3 +123,13 @@ textarea { flex: 1; resize: none; background: none; border: none; outline: none;
 .cl { white-space: pre; padding-right: 12px; }
 .ln { display: inline-block; width: 44px; padding-right: 12px; text-align: right; color: #50555f; user-select: none; }
 .empty { padding: 24px 16px; font-size: 13px; }
+
+.app { position: relative; }
+.model-bar { display: flex; gap: 4px; padding: 0 4px; }
+.model-bar select { appearance: none; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--muted); font: inherit; font-size: 12px; padding: 2px 6px; cursor: pointer; }
+.model-bar select:hover, .model-bar select:focus { border-color: var(--line); color: var(--text); outline: none; }
+.model-bar option { background: var(--bg-2); color: var(--text); }
+.corner { position: absolute; left: 16px; bottom: 14px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); max-width: calc((100vw - 828px) / 2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.app.with-panel .corner { max-width: calc((54vw - 828px) / 2); }
+.corner button.link { padding: 0; text-align: left; color: var(--accent); font-size: 12px; }
+@media (max-width: 1100px) { .corner { display: none; } }

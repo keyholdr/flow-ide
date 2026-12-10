@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Diff, splitDiff } from "./Diff";
 import { Files } from "./Files";
 import { JobsStrip } from "./Jobs";
+import { ModelBar } from "./ModelBar";
 import { useFlow } from "./store";
 import { Timeline } from "./Timeline";
 
@@ -74,20 +75,11 @@ export function App() {
           <span className={`pulse ${state.turn.active ? "on" : ""}`} /> Flow
         </div>
         <div className="meta">
-          {s.box && <span title={s.cwd ?? ""}>{s.box}</span>}
-          {s.model && (
-            <span>
-              {s.model}
-              {s.serviceTier ? ` · ${s.serviceTier}` : ""}
-              {s.effort ? ` · ${s.effort}` : ""}
-            </span>
-          )}
           {state.turn.firstResponseMs != null && (
             <span className={state.turn.firstResponseMs < 1000 ? "good" : "slow"} title="Time from your message to the partner's first response">
               {state.turn.firstResponseMs} ms
             </span>
           )}
-          {s.account && <span className="muted">{s.account}</span>}
         </div>
         <nav>
           <button className={panel === "changes" ? "on" : ""} onClick={() => setPanel(panel === "changes" ? null : "changes")} title="Changes (⌘D)">
@@ -174,8 +166,20 @@ export function App() {
               </button>
             )}
           </div>
+          <ModelBar status={s} onChange={(settings) => flow.send({ type: "settings", settings })} />
         </div>
       </footer>
+
+      <div className="corner">
+        <span title={s.cwd ?? ""}>{s.box}</span>
+        {s.account ? (
+          <span>{s.account}</span>
+        ) : s.connection === "needs-login" ? (
+          <button className="link" onClick={() => flow.send({ type: "login" })}>
+            Sign in with ChatGPT
+          </button>
+        ) : null}
+      </div>
 
       {panel && (
         <aside className="panel">
