@@ -1,0 +1,21 @@
+{
+  "name": "flow-ide",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A fast, single-threaded collaborator for software engineering.",
+  "license": "Apache-2.0",
+  "workspaces": [
+    "packages/server",
+    "packages/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @flow-ide/web && npm run build -w @flow-ide/server",
+    "dev": "npm run dev -w @flow-ide/web",
+    "start": "node packages/server/dist/cli.js",
+    "mock": "node packages/server/dist/cli.js --mock",
+    "typecheck": "npm run typecheck -w @flow-ide/server && npm run typecheck -w @flow-ide/web"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
