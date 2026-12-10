@@ -6,11 +6,6 @@ import type { Agent, AgentEvents, ExecHandle, FlowTool } from "./agent.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * A scripted partner for working on the UI without a ChatGPT login or a box.
- * It streams quickly, edits a pretend file, and uses start_job for "tests"
- * so the background-work path can be exercised end to end.
- */
 export class MockAgent implements Agent {
   private turn: string | null = null;
   private queue: string[] = [];
@@ -39,7 +34,6 @@ export class MockAgent implements Agent {
 
   async send(text: string): Promise<void> {
     if (this.turn) {
-      // Steering: acknowledge right away inside the running turn.
       this.queue.push(text);
       return;
     }

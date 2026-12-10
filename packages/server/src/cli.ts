@@ -97,6 +97,5 @@ function openBrowser(u: string) {
   try {
     spawn(cmd, [u], { stdio: "ignore", detached: true, shell: process.platform === "win32" }).on("error", () => {}).unref();
   } catch {
-    // Not fatal: the URL is printed above.
   }
 }

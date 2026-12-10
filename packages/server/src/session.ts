@@ -5,10 +5,6 @@ import type { AgentStatus, ClientMessage, ServerMessage, SessionSnapshot, Timeli
 
 export type AgentFactory = (events: AgentEvents, tools: FlowTool[]) => Agent;
 
-/**
- * The one conversation. Owns the state the UI renders, relays user input to the
- * partner, and hands finished background jobs back to it.
- */
 export class Session {
   readonly agent: Agent;
   readonly jobs: JobManager;
@@ -81,7 +77,6 @@ export class Session {
         const text = msg.text.trim();
         if (!text) return;
         const clientId = `u:${randomUUID()}`;
-        // Echo instantly: the user's own words should never wait on the network.
         this.upsert({ kind: "user", id: clientId, text, at: Date.now() });
         this.awaitingFirstResponse = Date.now();
         try {
@@ -142,7 +137,6 @@ export class Session {
           this.state.turn = { ...this.state.turn, active: false };
           this.emit({ type: "turn", turn: { ...this.state.turn } });
         }
-        // Close any message still marked as streaming.
         for (const item of this.state.timeline) {
           if (item.kind === "agent" && item.streaming) {
             item.streaming = false;
@@ -177,7 +171,6 @@ export class Session {
       this.timelineIndex.set(item.id, this.state.timeline.length);
       this.state.timeline.push(item);
     } else {
-      // Keep text streamed so far if the completed item arrives without it.
       const prev = this.state.timeline[i];
       if (item.kind === "agent" && prev.kind === "agent" && !item.text) item.text = prev.text;
       if (item.kind === "reasoning" && prev.kind === "reasoning" && !item.text) item.text = prev.text;

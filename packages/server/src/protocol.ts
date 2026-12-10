@@ -1,11 +1,9 @@
-// Messages exchanged between the Flow server and the web UI over a WebSocket.
 // This file is imported (type-only) by packages/web, so keep it free of runtime code.
 
 export type ConnectionState = "starting" | "needs-login" | "ready" | "error";
 
 export interface AgentStatus {
   connection: ConnectionState;
-  /** Human-readable detail for the current state ("Installing codex on box…"). */
   detail: string | null;
   provider: string;
   model: string | null;
@@ -51,7 +49,6 @@ export interface Job {
   exitCode: number | null;
   startedAt: number;
   endedAt: number | null;
-  /** Last part of the combined output (the server keeps a bounded tail). */
   tail: string;
 }
 
@@ -59,7 +56,6 @@ export interface TurnState {
   active: boolean;
   turnId: string | null;
   startedAt: number | null;
-  /** Milliseconds from the user's message to the first visible sign of the partner. */
   firstResponseMs: number | null;
 }
 
@@ -68,7 +64,6 @@ export interface SessionSnapshot {
   timeline: TimelineItem[];
   jobs: Job[];
   turn: TurnState;
-  /** Unified diff of everything changed in the latest turn, if any. */
   lastTurnDiff: string | null;
   login: LoginPrompt | null;
 }

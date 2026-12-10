@@ -35,7 +35,6 @@ button.link:hover { color: var(--text); }
 .app { display: grid; height: 100%; grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
 .app.with-panel { grid-template-columns: minmax(420px, 1fr) minmax(380px, 46%); }
 
-/* Header */
 .bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bg); font-size: 13px; }
 .brand { font-weight: 600; letter-spacing: 0.02em; display: flex; align-items: center; gap: 8px; }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); transition: background 0.2s; }
@@ -47,7 +46,6 @@ nav { display: flex; gap: 6px; }
 nav button { background: none; border-color: transparent; color: var(--muted); }
 nav button.on { color: var(--text); border-color: var(--line); background: var(--bg-2); }
 
-/* Conversation */
 .conversation { overflow-y: auto; grid-column: 1; }
 .column { max-width: 780px; margin: 0 auto; padding: 0 24px; }
 .intro { padding: 18vh 0 24px; text-align: center; }
@@ -97,7 +95,6 @@ nav button.on { color: var(--text); border-color: var(--line); background: var(-
 .notice.warn { color: var(--warn); }
 .notice.error { color: var(--bad); }
 
-/* Composer */
 .composer { grid-column: 1; padding: 8px 0 16px; background: linear-gradient(transparent, var(--bg) 30%); }
 .composer .column { display: flex; flex-direction: column; gap: 8px; }
 .input-row { display: flex; gap: 8px; align-items: flex-end; background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 14px; }
@@ -111,7 +108,6 @@ textarea { flex: 1; resize: none; background: none; border: none; outline: none;
 .login button { margin-left: 8px; }
 .code-big { font-size: 16px; letter-spacing: 0.1em; background: var(--bg-3); padding: 2px 8px; border-radius: 4px; }
 
-/* Side panel */
 .panel { grid-column: 2; grid-row: 2 / 4; border-left: 1px solid var(--line); background: var(--bg); overflow: hidden; display: flex; flex-direction: column; }
 .changes-panel { overflow-y: auto; height: 100%; }
 .changes-panel .change:first-of-type { border-top: none; }

@@ -19,7 +19,6 @@ export function App() {
 
   const ready = state.status.connection === "ready";
 
-  // Keep the newest message in view unless the user scrolled up to read.
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -45,7 +44,6 @@ export function App() {
   }, [state.turn.active, panel, flow]);
 
   const allChanges = useMemo(() => {
-    // Latest diff per path across the session, for when no turn diff is available.
     const map = new Map<string, { path: string; diff: string }>();
     for (const it of state.timeline) {
       if (it.kind === "fileChange") for (const c of it.changes) map.set(c.path, { path: c.path, diff: c.diff });

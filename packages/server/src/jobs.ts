@@ -10,16 +10,10 @@ export interface JobEvents {
   finished(job: Job): void;
 }
 
-/**
- * Background work that runs on the box while the conversation continues.
- * This is Flow's version of async tool calling: start_job answers right away,
- * and the outcome is delivered into the thread when it's ready.
- */
 export class JobManager {
   private jobs = new Map<string, Job>();
   private handles = new Map<string, ExecHandle>();
   private counter = 0;
-  /** Throttle UI updates for chatty jobs. */
   private pendingUpdate = new Map<string, NodeJS.Timeout>();
 
   constructor(
@@ -98,7 +92,6 @@ export class JobManager {
     );
   }
 
-  /** Tools the partner uses to run background work. */
   tools(): FlowTool[] {
     return [
       {
@@ -168,7 +161,6 @@ export function tailLines(text: string, n: number): string {
   return lines.slice(-n).join("\n");
 }
 
-/** The message the partner receives when a job ends. */
 export function jobResultMessage(job: Job): string {
   const secs = Math.round(((job.endedAt ?? Date.now()) - job.startedAt) / 1000);
   return [

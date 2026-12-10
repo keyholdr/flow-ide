@@ -18,7 +18,6 @@ export function Diff({ diff }: { diff: string }) {
   );
 }
 
-/** Split a multi-file unified diff into per-file sections. */
 export function splitDiff(diff: string): { path: string; diff: string }[] {
   const out: { path: string; diff: string }[] = [];
   let cur: { path: string; lines: string[] } | null = null;

@@ -2,10 +2,6 @@ import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline";
 
-/**
- * Minimal client for the Codex app-server protocol: JSON-RPC 2.0 shaped messages,
- * one JSON object per line, without the "jsonrpc" field.
- */
 export type RequestHandler = (method: string, params: unknown) => Promise<unknown>;
 
 interface Pending {

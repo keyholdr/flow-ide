@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Flow } from "./store";
 
-/** Search and read files on the box while the partner works. Read-only on purpose: the partner edits. */
 export function Files({ flow, openPath, onOpen }: { flow: Flow; openPath: string | null; onOpen: (p: string) => void }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<string[]>([]);

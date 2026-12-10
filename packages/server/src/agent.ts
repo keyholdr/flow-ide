@@ -1,6 +1,5 @@
 import type { AgentStatus, FileChange, LoginPrompt, TimelineItem } from "./protocol.js";
 
-/** A tool the partner can call that Flow itself implements (e.g. background jobs). */
 export interface FlowTool {
   name: string;
   description: string;
@@ -8,7 +7,6 @@ export interface FlowTool {
   handler: (args: any) => Promise<unknown>;
 }
 
-/** Callbacks the agent uses to report what is happening. */
 export interface AgentEvents {
   status(patch: Partial<AgentStatus>): void;
   login(prompt: LoginPrompt | null): void;
@@ -24,18 +22,14 @@ export interface ExecHandle {
   cancel(): void;
 }
 
-/** One partner, one thread. Implementations: CodexAgent (real) and MockAgent (offline UI work). */
 export interface Agent {
   start(): Promise<void>;
-  /** A message from the user. Starts a turn, or steers the running one so the user is never queued. */
   send(text: string, clientId: string): Promise<void>;
-  /** Text from Flow itself (a finished job, for instance) that the partner should see. */
   deliver(text: string): Promise<void>;
   interrupt(): Promise<void>;
   login(): Promise<void>;
   searchFiles(query: string): Promise<string[]>;
   readFile(path: string): Promise<string>;
-  /** Run a command on the box with streamed output. Used for background jobs. */
   exec(command: string, cwd: string | null, onOutput: (chunk: string) => void): ExecHandle;
   stop(): void;
 }

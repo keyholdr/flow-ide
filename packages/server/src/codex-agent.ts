@@ -8,12 +8,9 @@ import { RpcClient, RpcError } from "./rpc.js";
 
 export interface CodexOptions {
   box: Box;
-  /** Model id. Defaults to the app-server's default model. */
   model?: string;
-  /** Preferred service tier: "ultrafast" (default), "fast", or "default". */
   tier: string;
   effort?: string;
-  /** Sandbox inside the box. The box is already a disposable VM, so full access is the default. */
   sandbox: "read-only" | "workspace-write" | "danger-full-access";
   tools: FlowTool[];
 }
@@ -28,7 +25,6 @@ export class CodexAgent implements Agent {
   private cwd: string | null = null;
   private execs = new Map<string, (chunk: string) => void>();
   private execCounter = 0;
-  /** clientIds of messages the session already rendered, so the echo from codex is skipped. */
   private knownClientIds = new Set<string>();
   private stderrTail: string[] = [];
 
@@ -121,7 +117,6 @@ export class CodexAgent implements Agent {
       const res: any = await rpc.request("model/list", { limit: 100 });
       models = res.data ?? res.models ?? res.items ?? [];
     } catch {
-      // Older app-servers: fall back to defaults.
     }
     const model = this.opts.model ? models.find((m) => m.id === this.opts.model || m.model === this.opts.model) : models.find((m) => m.isDefault);
     const modelId: string | undefined = this.opts.model ?? model?.model ?? model?.id;
@@ -137,7 +132,6 @@ export class CodexAgent implements Agent {
         tier = picked.id;
         if (norm(picked.id) !== want) this.ev.item(notice(`${this.opts.tier} isn't offered for ${modelId}; using ${picked.name}.`, "warn"));
       } else if (tiers.length === 0 && models.length === 0) {
-        // No catalog: pass the preference through and let the server decide.
         tier = want === "ultrafast" ? "ultrafast" : want;
       } else {
         this.ev.item(notice(`${modelId ?? "This model"} has no ${this.opts.tier} tier; using standard speed.`, "warn"));
@@ -250,7 +244,6 @@ export class CodexAgent implements Agent {
       }
     }
     if (method === "account/chatgptAuthTokens/refresh") throw new Error("Flow uses managed ChatGPT auth");
-    // Approvals should not happen with approvalPolicy "never"; decline anything else.
     throw new Error(`Flow does not handle ${method}`);
   }
 

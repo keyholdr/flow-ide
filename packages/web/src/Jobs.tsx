@@ -16,7 +16,6 @@ function elapsed(job: Job, now: number) {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
-/** Inline card in the conversation where the job was started. */
 export function JobCard({ job, onCancel }: { job: Job; onCancel: () => void }) {
   const [open, setOpen] = useState(false);
   const now = useNow(job.status === "running");
@@ -52,7 +51,6 @@ export function JobCard({ job, onCancel }: { job: Job; onCancel: () => void }) {
   );
 }
 
-/** A quiet strip above the composer: what's running right now. No badges, no sounds. */
 export function JobsStrip({ jobs }: { jobs: Job[] }) {
   const running = jobs.filter((j) => j.status === "running");
   const now = useNow(running.length > 0);

@@ -1,15 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 
-/**
- * A Box is the machine the agent works on. The agent's edits, commands and
- * background jobs all happen there, never on the user's laptop (unless they
- * explicitly choose the local box for development).
- */
 export interface Box {
   readonly label: string;
-  /** Install or verify what the agent needs, reporting progress lines. Returns the working directory. */
   prepare(log: (line: string) => void): Promise<string>;
-  /** Start `codex app-server` on the box with stdio piped back to us. */
   spawnAppServer(cwd: string): ChildProcess;
 }
 
@@ -31,7 +24,6 @@ function run(cmd: string, args: string[], opts: { input?: string } = {}): Promis
   });
 }
 
-/** Script that makes sure `codex` exists on a Linux box, without needing root. */
 const INSTALL_CODEX = `
 set -e
 ${PATH_PREFIX}
@@ -51,17 +43,12 @@ echo "codex: $(codex --version)"
 
 export interface ExeDevOptions {
   name: string;
-  /** SSH host for the box. Defaults to <name>.exe.xyz. */
   host?: string;
-  /** Git URL to clone into the box on first use. */
   repo?: string;
-  /** Working directory on the box. Defaults to ~/flow/<repo-name> or ~/flow. */
   dir?: string;
-  /** Create the box with `ssh exe.dev new` when it doesn't answer. */
   create: boolean;
 }
 
-/** A VM on exe.dev, reached with the user's own SSH key. */
 export class ExeDevBox implements Box {
   readonly label: string;
   private host: string;
@@ -120,7 +107,6 @@ export class ExeDevBox implements Box {
   }
 }
 
-/** Runs codex on this machine. Useful for developing Flow itself. */
 export class LocalBox implements Box {
   readonly label = "local";
   constructor(private dir: string) {}
