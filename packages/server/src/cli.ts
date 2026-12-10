@@ -24,7 +24,7 @@ Options:
   --dir <path>       Working directory (on the box, or locally with --local)
   --model <id>       Codex model (default: the account's default model)
   --tier <tier>      ultrafast (default) | fast | default
-  --effort <level>   Reasoning effort override (e.g. low, medium, high)
+  --effort <level>   Reasoning effort (default low; e.g. medium, high)
   --sandbox <mode>   danger-full-access (default on a box) | workspace-write | read-only
   --port <n>         Local UI port (default 4317)
   --no-open          Don't open the browser
@@ -41,7 +41,7 @@ const { values } = parseArgs({
     mock: { type: "boolean", default: false },
     model: { type: "string" },
     tier: { type: "string", default: process.env.FLOW_TIER ?? "ultrafast" },
-    effort: { type: "string" },
+    effort: { type: "string", default: process.env.FLOW_EFFORT ?? "low" },
     sandbox: { type: "string" },
     port: { type: "string", default: process.env.FLOW_PORT ?? "4317" },
     "no-open": { type: "boolean", default: false },

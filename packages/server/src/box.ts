@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export interface Box {
   readonly label: string;
@@ -7,6 +9,10 @@ export interface Box {
 }
 
 const PATH_PREFIX = 'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"';
+const FLOW_CODEX_HOME = ".flow/codex-home";
+const ISOLATE_CODEX = `mkdir -p "$HOME/${FLOW_CODEX_HOME}"
+[ -e "$HOME/${FLOW_CODEX_HOME}/config.toml" ] || : > "$HOME/${FLOW_CODEX_HOME}/config.toml"
+if [ ! -e "$HOME/${FLOW_CODEX_HOME}/auth.json" ] && [ -e "$HOME/.codex/auth.json" ]; then ln -s "$HOME/.codex/auth.json" "$HOME/${FLOW_CODEX_HOME}/auth.json"; fi`;
 
 function shQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
@@ -85,6 +91,7 @@ export class ExeDevBox implements Box {
     const dir = this.opts.dir ?? (repoName ? `~/flow/${repoName}` : "~/flow");
     const setup = [
       "set -e",
+      ISOLATE_CODEX,
       `dir=${dir.startsWith("~/") ? `"$HOME/${dir.slice(2)}"` : shQuote(dir)}`,
       'mkdir -p "$(dirname "$dir")"',
       this.opts.repo
@@ -100,7 +107,7 @@ export class ExeDevBox implements Box {
   }
 
   spawnAppServer(cwd: string): ChildProcess {
-    const remote = `${PATH_PREFIX}; cd ${shQuote(cwd)} && exec codex app-server`;
+    const remote = `${PATH_PREFIX}; export CODEX_HOME="$HOME/${FLOW_CODEX_HOME}"; cd ${shQuote(cwd)} && exec codex app-server`;
     return spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", this.host, remote], {
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -115,10 +122,16 @@ export class LocalBox implements Box {
     const v = await run("codex", ["--version"]);
     if (v.code !== 0) throw new Error("codex is not installed locally. Install it with: npm i -g @openai/codex");
     log(v.out.trim());
+    const iso = await run("bash", ["-c", ISOLATE_CODEX]);
+    if (iso.code !== 0) throw new Error(`Couldn't set up Flow's codex home:\n${iso.out.trim()}`);
     return this.dir;
   }
 
   spawnAppServer(cwd: string): ChildProcess {
-    return spawn("codex", ["app-server"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    return spawn("codex", ["app-server"], {
+      cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, CODEX_HOME: join(homedir(), FLOW_CODEX_HOME) },
+    });
   }
 }

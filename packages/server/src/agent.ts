@@ -27,6 +27,7 @@ export interface Agent {
   send(text: string, clientId: string): Promise<void>;
   deliver(text: string): Promise<void>;
   interrupt(): Promise<void>;
+  warm(reason: "start" | "typing"): Promise<void>;
   login(): Promise<void>;
   configure(settings: AgentSettings): Promise<void>;
   searchFiles(query: string): Promise<string[]>;

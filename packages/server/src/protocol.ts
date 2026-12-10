@@ -103,6 +103,7 @@ export type ServerMessage =
 export type ClientMessage =
   | { type: "send"; text: string }
   | { type: "interrupt" }
+  | { type: "typing" }
   | { type: "login" }
   | { type: "settings"; settings: AgentSettings }
   | { type: "job/cancel"; jobId: string }

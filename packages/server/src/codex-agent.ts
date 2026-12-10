@@ -16,6 +16,7 @@ export interface CodexOptions {
 }
 
 const VERSION = "0.1.0";
+const WARM_TTL_MS = 4 * 60 * 1000;
 
 export class CodexAgent implements Agent {
   private rpc: RpcClient | null = null;
@@ -27,6 +28,9 @@ export class CodexAgent implements Agent {
   private execCounter = 0;
   private knownClientIds = new Set<string>();
   private stderrTail: string[] = [];
+  private lastActivity = 0;
+  private warming = false;
+  private threadParams: Record<string, unknown> = {};
 
   constructor(
     private opts: CodexOptions,
@@ -85,7 +89,7 @@ export class CodexAgent implements Agent {
     this.ev.status({ account: accountLabel, detail: "Choosing model…" });
 
     const { model, tier, effort } = await this.chooseModel();
-    const res: any = await rpc.request("thread/start", {
+    this.threadParams = {
       model,
       serviceTier: tier,
       cwd: this.cwd,
@@ -99,8 +103,10 @@ export class CodexAgent implements Agent {
         description: t.description,
         inputSchema: t.inputSchema,
       })),
-    });
+    };
+    const res: any = await rpc.request("thread/start", this.threadParams);
     this.threadId = res.thread.id;
+    void this.warm("start");
     this.ev.status({
       connection: "ready",
       detail: null,
@@ -217,6 +223,29 @@ export class CodexAgent implements Agent {
       effort: this.current.effort,
     });
     if (res?.turn?.id && res.turn.status === "inProgress") this.activeTurnId = res.turn.id;
+    this.lastActivity = Date.now();
+  }
+
+  async warm(reason: "start" | "typing"): Promise<void> {
+    if (!this.rpc || !this.threadId || this.activeTurnId || this.warming) return;
+    if (reason === "typing" && Date.now() - this.lastActivity < WARM_TTL_MS) return;
+    this.warming = true;
+    this.lastActivity = Date.now();
+    try {
+      const rpc = this.rpc;
+      const fork: any = await rpc
+        .request("thread/fork", { threadId: this.threadId, experimentalPredictionMode: true, ephemeral: true, excludeTurns: true })
+        .catch(() => rpc.request("thread/start", { ...this.threadParams, model: this.current.model, ephemeral: true }));
+      const efforts: any[] = this.findModel(this.current.model)?.supportedReasoningEfforts ?? [];
+      await rpc.request("turn/start", {
+        threadId: fork.thread.id,
+        input: [{ type: "text", text: "Reply with only: ok", text_elements: [] }],
+        effort: efforts[0]?.reasoningEffort ?? this.current.effort,
+      });
+    } catch {
+    } finally {
+      this.warming = false;
+    }
   }
 
   async interrupt(): Promise<void> {
@@ -291,6 +320,7 @@ export class CodexAgent implements Agent {
   }
 
   private onNotification(method: string, p: any): void {
+    if (p?.threadId && this.threadId && p.threadId !== this.threadId) return;
     switch (method) {
       case "account/login/completed":
         if (p.success) {
@@ -309,6 +339,7 @@ export class CodexAgent implements Agent {
         this.ev.turnStarted(p.turn.id);
         return;
       case "turn/completed": {
+        this.lastActivity = Date.now();
         if (this.activeTurnId === p.turn.id) this.activeTurnId = null;
         const status = p.turn.status === "inProgress" ? "completed" : p.turn.status;
         this.ev.turnEnded(p.turn.id, status, p.turn.error?.message);

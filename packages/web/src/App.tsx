@@ -145,6 +145,7 @@ export function App() {
               disabled={!ready}
               placeholder={state.turn.active ? "Add to what Flow is doing… (Esc to stop)" : ready ? "What are we working on?" : ""}
               onChange={(e) => {
+                if (!draft && e.target.value) flow.send({ type: "typing" });
                 setDraft(e.target.value);
                 e.target.style.height = "auto";
                 e.target.style.height = Math.min(e.target.scrollHeight, 240) + "px";

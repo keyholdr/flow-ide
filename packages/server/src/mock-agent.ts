@@ -37,6 +37,8 @@ export class MockAgent implements Agent {
 
   async login(): Promise<void> {}
 
+  async warm(): Promise<void> {}
+
   async configure(settings: AgentSettings): Promise<void> {
     const patch: Partial<AgentStatus> = {};
     if (settings.model !== undefined) patch.model = settings.model;

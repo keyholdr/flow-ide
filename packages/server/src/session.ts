@@ -94,6 +94,9 @@ export class Session {
       case "login":
         await this.agent.login().catch((e) => this.upsert(notice(`Sign-in failed: ${e.message ?? e}`, "error")));
         return;
+      case "typing":
+        void this.agent.warm("typing").catch(() => {});
+        return;
       case "settings":
         await this.agent.configure(msg.settings).catch((e) => this.upsert(notice(String(e?.message ?? e), "error")));
         return;
