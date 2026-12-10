@@ -3,6 +3,7 @@ import type { Job, TimelineItem } from "../../server/src/protocol";
 import { Diff } from "./Diff";
 import { JobCard } from "./Jobs";
 import { renderMarkdown } from "./markdown";
+import { PacedMarkdown } from "./Paced";
 
 export function Timeline({
   items,
@@ -27,8 +28,8 @@ export function Timeline({
             );
           case "agent":
             return (
-              <div key={it.id} className={`msg agent ${it.streaming ? "streaming" : ""}`}>
-                <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(it.text || "…") }} />
+              <div key={it.id} className="msg agent">
+                <PacedMarkdown text={it.text} streaming={it.streaming} at={it.at} />
               </div>
             );
           case "reasoning":

@@ -22,8 +22,16 @@ export function App() {
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [state.timeline, state.jobs]);
+    const column = el?.firstElementChild;
+    if (!el || !column) return;
+    const pin = () => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    };
+    const ro = new ResizeObserver(pin);
+    ro.observe(column);
+    pin();
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
