@@ -73,6 +73,13 @@ export interface TurnState {
   turnId: string | null;
   startedAt: number | null;
   firstResponseMs: number | null;
+  latency: Latency | null;
+}
+
+export interface Latency {
+  ackMs: number | null;
+  firstEventMs: number | null;
+  firstWordMs: number | null;
 }
 
 export interface SessionSnapshot {

@@ -11,7 +11,7 @@ export class Session {
   private listeners = new Set<(msg: ServerMessage) => void>();
   private state: SessionSnapshot;
   private timelineIndex = new Map<string, number>();
-  private awaitingFirstResponse: number | null = null;
+  private pending: { at: number; ack: number | null; event: number | null } | null = null;
 
   constructor(factory: AgentFactory, initialStatus: Pick<AgentStatus, "provider" | "box">) {
     this.state = {
@@ -28,7 +28,7 @@ export class Session {
       },
       timeline: [],
       jobs: [],
-      turn: { active: false, turnId: null, startedAt: null, firstResponseMs: null },
+      turn: { active: false, turnId: null, startedAt: null, firstResponseMs: null, latency: null },
       lastTurnDiff: null,
       login: null,
     };
@@ -79,11 +79,13 @@ export class Session {
         if (!text) return;
         const clientId = `u:${randomUUID()}`;
         this.upsert({ kind: "user", id: clientId, text, at: Date.now() });
-        this.awaitingFirstResponse = Date.now();
+        const pending = { at: Date.now(), ack: null as number | null, event: null as number | null };
+        this.pending = pending;
         try {
           await this.agent.send(text, clientId);
+          pending.ack = Date.now() - pending.at;
         } catch (e) {
-          this.awaitingFirstResponse = null;
+          this.pending = null;
           this.upsert(notice(e instanceof Error ? e.message : String(e), "error"));
         }
         return;
@@ -120,7 +122,8 @@ export class Session {
         this.emit({ type: "login", login: prompt });
       },
       item: (item) => {
-        if (item.kind !== "user") this.markFirstResponse();
+        if (item.kind !== "user") this.markEvent();
+        if (item.kind === "agent" && item.text) this.markFirstWord();
         this.upsert(item);
       },
       delta: (id, delta) => {
@@ -130,16 +133,19 @@ export class Session {
         if (item.kind === "agent" || item.kind === "reasoning") item.text += delta;
         else if (item.kind === "command") item.output += delta;
         else return;
-        this.markFirstResponse();
+        this.markEvent();
+        if (item.kind === "agent" && delta.trim()) this.markFirstWord();
         this.emit({ type: "delta", id, delta });
       },
       turnStarted: (turnId) => {
-        this.state.turn = { active: true, turnId, startedAt: Date.now(), firstResponseMs: this.state.turn.firstResponseMs };
+        this.state.turn = { active: true, turnId, startedAt: Date.now(), firstResponseMs: this.state.turn.firstResponseMs, latency: this.state.turn.latency };
         this.state.lastTurnDiff = null;
         this.emit({ type: "diff", diff: null });
         this.emit({ type: "turn", turn: { ...this.state.turn } });
       },
       turnEnded: (turnId, outcome, error) => {
+        if (this.pending && this.pending.event !== null) this.markFirstWord();
+        else this.pending = null;
         if (this.state.turn.turnId === turnId) {
           this.state.turn = { ...this.state.turn, active: false };
           this.emit({ type: "turn", turn: { ...this.state.turn } });
@@ -160,10 +166,17 @@ export class Session {
     };
   }
 
-  private markFirstResponse(): void {
-    if (this.awaitingFirstResponse === null) return;
-    this.state.turn.firstResponseMs = Date.now() - this.awaitingFirstResponse;
-    this.awaitingFirstResponse = null;
+  private markEvent(): void {
+    if (this.pending && this.pending.event === null) this.pending.event = Date.now() - this.pending.at;
+  }
+
+  private markFirstWord(): void {
+    const p = this.pending;
+    if (!p) return;
+    this.pending = null;
+    const firstWordMs = Date.now() - p.at;
+    this.state.turn.firstResponseMs = firstWordMs;
+    this.state.turn.latency = { ackMs: p.ack, firstEventMs: p.event, firstWordMs };
     this.emit({ type: "turn", turn: { ...this.state.turn } });
   }
 

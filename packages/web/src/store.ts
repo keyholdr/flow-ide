@@ -19,7 +19,7 @@ const empty: State = {
   },
   timeline: [],
   jobs: [],
-  turn: { active: false, turnId: null, startedAt: null, firstResponseMs: null },
+  turn: { active: false, turnId: null, startedAt: null, firstResponseMs: null, latency: null },
   lastTurnDiff: null,
   login: null,
 };

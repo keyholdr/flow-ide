@@ -76,7 +76,7 @@ export function App() {
         </div>
         <div className="meta">
           {state.turn.firstResponseMs != null && (
-            <span className={state.turn.firstResponseMs < 1000 ? "good" : "slow"} title="Time from your message to the partner's first response">
+            <span className={state.turn.firstResponseMs < 1000 ? "good" : "slow"} title={latencyTitle(state.turn.latency)}>
               {state.turn.firstResponseMs} ms
             </span>
           )}
@@ -204,4 +204,15 @@ export function App() {
       )}
     </div>
   );
+}
+
+function latencyTitle(l: { ackMs: number | null; firstEventMs: number | null; firstWordMs: number | null } | null): string {
+  if (!l) return "Time from your message to the partner's first word";
+  const ms = (v: number | null) => (v == null ? "n/a" : `${v} ms`);
+  return [
+    "Time from your message to the partner's first word",
+    `Flow → codex accepted: ${ms(l.ackMs)}`,
+    `First sign of life (thinking or tool): ${ms(l.firstEventMs)}`,
+    `First word: ${ms(l.firstWordMs)}`,
+  ].join("\n");
 }
