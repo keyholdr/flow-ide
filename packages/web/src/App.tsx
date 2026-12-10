@@ -22,15 +22,17 @@ export function App() {
 
   useEffect(() => {
     const el = scrollRef.current;
-    const column = el?.firstElementChild;
-    if (!el || !column) return;
-    const pin = () => {
-      if (stick.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    let raf = 0;
+    const follow = () => {
+      const target = el.scrollHeight - el.clientHeight;
+      const gap = target - el.scrollTop;
+      if (stick.current && gap > 0.5) el.scrollTop = gap > el.clientHeight ? target : el.scrollTop + Math.max(1, gap * 0.24);
+      raf = requestAnimationFrame(follow);
     };
-    const ro = new ResizeObserver(pin);
-    ro.observe(column);
-    pin();
-    return () => ro.disconnect();
+    raf = requestAnimationFrame(follow);
+    return () => cancelAnimationFrame(raf);
   }, []);
 
   useEffect(() => {
@@ -102,9 +104,16 @@ export function App() {
       <main
         className="conversation"
         ref={scrollRef}
+        onWheel={(e) => {
+          if (e.deltaY < 0) stick.current = false;
+        }}
+        onTouchMove={() => (stick.current = false)}
+        onKeyDown={(e) => {
+          if (["ArrowUp", "PageUp", "Home"].includes(e.key)) stick.current = false;
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) stick.current = true;
         }}
       >
         <div className="column">

@@ -1,9 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { renderMarkdown } from "./markdown";
 
-export const READING_WPM = 400;
+const START_WPM = 650;
+const PEAK_WPM = 1100;
+const RAMP_MS = 2500;
+const BACKLOG_WPM_PER_WORD = 4;
+const MAX_WPM = 1800;
 const CODE_SPEEDUP = 4;
+const FLY_MS = 220;
 const pageLoadedAt = Date.now();
+
+function wpmAt(elapsed: number): number {
+  return PEAK_WPM - (PEAK_WPM - START_WPM) * Math.exp(-elapsed / RAMP_MS);
+}
 
 function tokenize(text: string): { end: number; code: boolean }[] {
   const out: { end: number; code: boolean }[] = [];
@@ -22,6 +31,9 @@ export function PacedMarkdown({ text, streaming, at }: { text: string; streaming
   const [shown, setShown] = useState(() => (animate.current ? 0 : Number.MAX_SAFE_INTEGER));
   const budget = useRef(1);
   const last = useRef<number | null>(null);
+  const startedAt = useRef<number | null>(null);
+  const el = useRef<HTMLDivElement>(null);
+  const revealedAt = useRef<number[]>([]);
   const tokens = tokenize(text);
   const done = shown >= tokens.length;
 
@@ -34,10 +46,13 @@ export function PacedMarkdown({ text, streaming, at }: { text: string; streaming
     const tick = (now: number) => {
       const prev = last.current ?? now;
       last.current = now;
+      startedAt.current ??= now;
       const toks = tokenize(text);
       setShown((s) => {
         if (s >= toks.length) return s;
-        const rate = (READING_WPM / 60000) * (toks[s]?.code ? CODE_SPEEDUP : 1);
+        const backlog = toks.length - s;
+        const wpm = Math.min(MAX_WPM, wpmAt(now - startedAt.current!) + backlog * BACKLOG_WPM_PER_WORD);
+        const rate = (wpm / 60000) * (toks[s]?.code ? CODE_SPEEDUP : 1);
         budget.current += (now - prev) * rate;
         let next = s;
         while (budget.current >= 1 && next < toks.length) {
@@ -53,13 +68,56 @@ export function PacedMarkdown({ text, streaming, at }: { text: string; streaming
   }, [text, done]);
 
   const visible = done ? text : text.slice(0, tokens[shown - 1]?.end ?? 0);
-  const typing = streaming || !done;
+  const html = renderMarkdown(visible || "");
+
+  useLayoutEffect(() => {
+    const root = el.current;
+    if (!root || !animate.current) return;
+    const now = performance.now();
+    const times = revealedAt.current;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+    let index = 0;
+    for (const node of nodes) {
+      const parts = (node.nodeValue ?? "").split(/(\s+)/);
+      let fresh = false;
+      for (const part of parts) {
+        if (!part || /^\s+$/.test(part)) continue;
+        times[index] ??= now;
+        if (now - times[index] < FLY_MS) fresh = true;
+        index++;
+      }
+      if (!fresh) continue;
+      index -= parts.filter((x) => x && !/^\s+$/.test(x)).length;
+      const frag = document.createDocumentFragment();
+      for (const part of parts) {
+        if (!part) continue;
+        if (/^\s+$/.test(part)) {
+          frag.appendChild(document.createTextNode(part));
+          continue;
+        }
+        const age = now - times[index++];
+        if (age < FLY_MS) {
+          const span = document.createElement("span");
+          span.className = "fly";
+          span.style.animationDelay = `${-age}ms`;
+          span.textContent = part;
+          frag.appendChild(span);
+        } else frag.appendChild(document.createTextNode(part));
+      }
+      node.replaceWith(frag);
+    }
+    times.length = Math.min(times.length, index);
+  });
+
   return (
     <div
-      className={`md ${typing ? "typing" : ""}`}
-      title={typing ? "Click to show all" : undefined}
+      ref={el}
+      className="md"
+      title={streaming || !done ? "Click to show all" : undefined}
       onClick={() => setShown(Number.MAX_SAFE_INTEGER)}
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(visible || "…") }}
+      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 }
