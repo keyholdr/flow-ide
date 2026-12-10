@@ -63,7 +63,7 @@ export class CodexAgent implements Agent {
     });
     rpc.notify("initialized");
 
-    const acct: any = await rpc.request("account/read", {});
+    const acct: any = await rpc.request("account/read", { refreshToken: true });
     if (!acct.account && acct.requiresOpenaiAuth) {
       this.ev.status({ connection: "needs-login", detail: "Sign in with your ChatGPT plan to start." });
       return;
@@ -120,7 +120,11 @@ export class CodexAgent implements Agent {
       this.catalog = res.data ?? res.models ?? res.items ?? [];
     } catch {
     }
-    const model = this.opts.model ? this.findModel(this.opts.model) : this.catalog.find((m) => m.isDefault);
+    const want = this.opts.tier.toLowerCase().replace(/[^a-z]/g, "");
+    const offers = (m: any) => (m.serviceTiers ?? []).some((t: any) => [t.id, t.name].some((x: string) => x.toLowerCase().replace(/[^a-z]/g, "") === want));
+    const model = this.opts.model
+      ? this.findModel(this.opts.model)
+      : this.catalog.find((m) => m.isDefault && offers(m)) ?? this.catalog.find((m) => !m.hidden && offers(m)) ?? this.catalog.find((m) => m.isDefault);
     const modelId: string | undefined = this.opts.model ?? model?.model ?? model?.id;
     const tier = this.resolveTier(model, this.opts.tier, true);
     this.current = { model: modelId, tier, effort: this.opts.effort ?? null };
