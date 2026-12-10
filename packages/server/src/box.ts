@@ -10,6 +10,8 @@ export interface Box {
 
 const PATH_PREFIX = 'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"';
 const FLOW_CODEX_HOME = ".flow/codex-home";
+const DISABLED_FEATURES = ["apps", "plugins", "remote_plugin", "image_generation"];
+const APP_SERVER_ARGS = ["app-server", ...DISABLED_FEATURES.flatMap((f) => ["--disable", f])];
 const ISOLATE_CODEX = `mkdir -p "$HOME/${FLOW_CODEX_HOME}"
 [ -e "$HOME/${FLOW_CODEX_HOME}/config.toml" ] || : > "$HOME/${FLOW_CODEX_HOME}/config.toml"
 if [ ! -e "$HOME/${FLOW_CODEX_HOME}/auth.json" ] && [ -e "$HOME/.codex/auth.json" ]; then ln -s "$HOME/.codex/auth.json" "$HOME/${FLOW_CODEX_HOME}/auth.json"; fi`;
@@ -107,7 +109,7 @@ export class ExeDevBox implements Box {
   }
 
   spawnAppServer(cwd: string): ChildProcess {
-    const remote = `${PATH_PREFIX}; export CODEX_HOME="$HOME/${FLOW_CODEX_HOME}"; cd ${shQuote(cwd)} && exec codex app-server`;
+    const remote = `${PATH_PREFIX}; export CODEX_HOME="$HOME/${FLOW_CODEX_HOME}"; cd ${shQuote(cwd)} && exec codex ${APP_SERVER_ARGS.join(" ")}`;
     return spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", this.host, remote], {
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -128,7 +130,7 @@ export class LocalBox implements Box {
   }
 
   spawnAppServer(cwd: string): ChildProcess {
-    return spawn("codex", ["app-server"], {
+    return spawn("codex", APP_SERVER_ARGS, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, CODEX_HOME: join(homedir(), FLOW_CODEX_HOME) },
