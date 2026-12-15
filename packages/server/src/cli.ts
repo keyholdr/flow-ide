@@ -19,14 +19,16 @@ Usage:
 Options:
   --box <name>       exe.dev box name (host defaults to <name>.exe.xyz)
   --host <host>      SSH host override for the box
-  --create           Create the box with "ssh exe.dev new" if it doesn't answer
+  --create           Create the box with "ssh exe.dev new" if absent from the VM list
   --repo <url>       Git repository to clone onto the box on first run
   --dir <path>       Working directory (on the box, or locally with --local)
-  --model <id>       Codex model (default: the account's default model)
+  --model <id>       Codex model (default: a model supporting the requested tier)
   --tier <tier>      ultrafast (default) | fast | default
   --effort <level>   Reasoning effort (default low; e.g. medium, high)
   --sandbox <mode>   danger-full-access (default on a box) | workspace-write | read-only
   --port <n>         Local UI port (default 4317)
+  --warm             Sample idle conversations on typing (uses model quota)
+  --dev              Allow the Vite development proxy on port 5173
   --no-open          Don't open the browser
 `;
 
@@ -44,6 +46,8 @@ const { values } = parseArgs({
     effort: { type: "string", default: process.env.FLOW_EFFORT ?? "low" },
     sandbox: { type: "string" },
     port: { type: "string", default: process.env.FLOW_PORT ?? "4317" },
+    warm: { type: "boolean" },
+    dev: { type: "boolean" },
     "no-open": { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
@@ -69,13 +73,15 @@ if (values.mock) {
     | "danger-full-access"
     | "workspace-write"
     | "read-only";
+  if (!["workspace-write", "read-only", "danger-full-access"].includes(sandbox)) throw new Error("Invalid --sandbox.");
+  if (values.host && values.create) throw new Error("Use --create with the default exe.dev host.");
   session = new Session(
-    (ev, tools) => new CodexAgent({ box, model: values.model, tier: values.tier!, effort: values.effort, sandbox, tools }, ev),
+    (ev, tools) => new CodexAgent({ box, warm: values.warm, model: values.model, tier: values.tier!, effort: values.effort, sandbox, tools }, ev),
     { provider: "codex", box: box.label },
   );
 }
 
-const { url } = await serve(session, { host: "127.0.0.1", port: Number(values.port), webDir });
+const { url } = await serve(session, { host: "127.0.0.1", port: Number(values.port), webDir, dev: values.dev });
 console.log(`Flow is running at ${url}`);
 if (!values["no-open"]) openBrowser(url);
 

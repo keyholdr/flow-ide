@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useReducer, useRef } from "react";
-import type { ClientMessage, ServerMessage, SessionSnapshot } from "../../server/src/protocol";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import type { ClientMessage, Latency, ServerMessage, SessionSnapshot } from "../../server/src/protocol";
 
-type State = SessionSnapshot & { connected: boolean };
+type State = SessionSnapshot & { connected: boolean; history: Set<string> };
 
 const empty: State = {
   connected: false,
+  history: new Set(),
   status: {
     connection: "starting",
     detail: "Connecting to Flow…",
@@ -19,7 +20,7 @@ const empty: State = {
   },
   timeline: [],
   jobs: [],
-  turn: { active: false, turnId: null, startedAt: null, firstResponseMs: null, latency: null },
+  turn: { active: false, turnId: null, startedAt: null, clientId: null },
   lastTurnDiff: null,
   login: null,
 };
@@ -31,7 +32,7 @@ function reduce(s: State, m: Action): State {
     case "connected":
       return { ...s, connected: m.value };
     case "snapshot":
-      return { ...m.snapshot, connected: true };
+      return { ...m.snapshot, connected: true, history: new Set(m.snapshot.timeline.map((i) => i.id)) };
     case "status":
       return { ...s, status: m.status };
     case "item": {
@@ -47,7 +48,7 @@ function reduce(s: State, m: Action): State {
       const timeline = s.timeline.slice();
       const it = timeline[i];
       if (it.kind === "agent" || it.kind === "reasoning") timeline[i] = { ...it, text: it.text + m.delta };
-      else if (it.kind === "command") timeline[i] = { ...it, output: it.output + m.delta };
+      else if (it.kind === "command") timeline[i] = { ...it, output: (it.output + m.delta).slice(-64_000) };
       return { ...s, timeline };
     }
     case "turn":
@@ -68,61 +69,123 @@ function reduce(s: State, m: Action): State {
   }
 }
 
+type Request = { type: "fs/search"; query: string } | { type: "fs/read"; path: string } | { type: "send"; text: string };
+type Sample = Latency & { clientId: string; turnId: string | null; at: number };
 export interface Flow {
   state: State;
-  send(msg: ClientMessage): void;
-  request<T>(msg: { type: "fs/search"; query: string } | { type: "fs/read"; path: string }): Promise<T>;
+  latency: Latency | null;
+  onWord(turnId: string): void;
+  send(msg: ClientMessage): boolean;
+  request<T>(msg: Request, id?: string): Promise<T>;
 }
 
 export function useFlow(): Flow {
   const [state, dispatch] = useReducer(reduce, empty);
+  const [latency, setLatency] = useState<Latency | null>(null);
+  const sample = useRef<Sample | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const pending = useRef(new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void }>());
+  const pending = useRef(new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>());
 
   useEffect(() => {
     let closed = false;
     let timer: number | undefined;
-    const connect = () => {
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      const ws = new WebSocket(`${proto}://${location.host}/ws`);
-      wsRef.current = ws;
-      ws.onopen = () => dispatch({ type: "connected", value: true });
-      ws.onmessage = (e) => {
-        const msg: ServerMessage = JSON.parse(e.data);
-        if (msg.type === "result") {
-          const p = pending.current.get(msg.reqId);
-          if (p) {
-            pending.current.delete(msg.reqId);
-            msg.ok ? p.resolve(msg.data) : p.reject(new Error(msg.error));
-          }
-          return;
-        }
-        dispatch(msg);
-      };
-      ws.onclose = () => {
-        dispatch({ type: "connected", value: false });
-        if (!closed) timer = window.setTimeout(connect, 1000);
-      };
+    let socket: WebSocket | undefined;
+    const retry = () => {
+      if (closed) return;
+      wsRef.current = null;
+      sample.current = null;
+      dispatch({ type: "connected", value: false });
+      for (const req of pending.current.values()) req.reject(new Error("Connection lost. Please retry."));
+      pending.current.clear();
+      timer = window.setTimeout(connect, 1000);
     };
-    connect();
+    async function connect() {
+      try {
+        const response = await fetch("/flow-session", {
+          method: "POST", headers: { "X-Flow-Client": "web" }, signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error("Cannot connect to Flow.");
+        const token = await response.text();
+        if (closed) return;
+        const proto = location.protocol === "https:" ? "wss" : "ws";
+        const ws = new WebSocket(`${proto}://${location.host}/ws`, token);
+        socket = ws;
+        ws.onclose = retry;
+        ws.onmessage = (e) => {
+          if (closed || ws !== socket) return;
+          const msg: ServerMessage = JSON.parse(e.data);
+          const current = sample.current;
+          if (msg.type === "snapshot") wsRef.current = ws;
+          if (msg.type === "result") {
+            if (current && current.clientId === "u:" + msg.reqId) {
+              if (!msg.ok) sample.current = null;
+              else current.ackMs = Math.round(performance.now() - current.at);
+            }
+            const req = pending.current.get(msg.reqId);
+            if (req) {
+              pending.current.delete(msg.reqId);
+              msg.ok ? req.resolve(msg.data) : req.reject(new Error(msg.error));
+            }
+            return;
+          }
+          if (current && msg.type === "turn" && msg.turn.active) {
+            if (msg.turn.clientId === current.clientId) current.turnId = msg.turn.turnId;
+            else sample.current = null;
+          }
+          if (current?.turnId && current.firstEventMs === null && msg.type === "item" && msg.item.kind !== "user") {
+            current.firstEventMs = Math.round(performance.now() - current.at);
+          }
+          dispatch(msg);
+        };
+      } catch {
+        retry();
+      }
+    }
+    void connect();
     return () => {
       closed = true;
       window.clearTimeout(timer);
-      wsRef.current?.close();
+      socket?.close();
+      wsRef.current = null;
     };
   }, []);
 
-  return useMemo<Flow>(
-    () => ({
-      state,
-      send: (msg) => wsRef.current?.send(JSON.stringify(msg)),
-      request: (msg) =>
-        new Promise((resolve, reject) => {
-          const reqId = Math.random().toString(36).slice(2);
-          pending.current.set(reqId, { resolve, reject });
-          wsRef.current?.send(JSON.stringify({ ...msg, reqId }));
-        }),
-    }),
-    [state],
-  );
+  const onWord = useCallback((turnId: string) => {
+    const current = sample.current;
+    if (!current || current.turnId !== turnId || current.firstWordMs !== null) return;
+    current.firstWordMs = Math.round(performance.now() - current.at);
+    setLatency({ ackMs: current.ackMs, firstEventMs: current.firstEventMs, firstWordMs: current.firstWordMs });
+    sample.current = null;
+  }, []);
+
+  const send = useCallback((msg: ClientMessage) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(msg));
+    return true;
+  }, []);
+
+  const request = useCallback(<T,>(msg: Request, reqId: string = crypto.randomUUID()) => {
+    if (msg.type === "send") {
+      // Steering can continue an existing response, so it has no attributable first word.
+      sample.current = { clientId: "u:" + reqId, at: performance.now(), turnId: null, ackMs: null, firstEventMs: null, firstWordMs: null };
+      setLatency(null);
+    }
+    return new Promise<T>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pending.current.delete(reqId);
+        reject(new Error("No acknowledgment from Flow. Please retry."));
+      }, 40_000);
+      pending.current.set(reqId, {
+        resolve: (value) => { clearTimeout(timer); resolve(value as T); },
+        reject: (error) => { clearTimeout(timer); reject(error); },
+      });
+      if (!send({ ...msg, reqId })) {
+        pending.current.get(reqId)?.reject(new Error("Connection lost. Please retry."));
+        pending.current.delete(reqId);
+      }
+    });
+  }, [send]);
+
+  return { state, send, request, latency, onWord };
 }

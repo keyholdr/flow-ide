@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdown } from "./markdown";
 
 const START_WPM = 780;
@@ -10,7 +10,7 @@ const SENTENCE_PAUSE_MS = 110;
 const PARAGRAPH_PAUSE_MS = 180;
 const CODE_SPEEDUP = 4;
 const FLY_MS = 220;
-const pageLoadedAt = Date.now();
+const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 function wpmAt(elapsed: number): number {
   return PEAK_WPM - (PEAK_WPM - START_WPM) * Math.exp(-elapsed / RAMP_MS);
@@ -38,61 +38,79 @@ function tokenize(text: string): Token[] {
   return out;
 }
 
-export function PacedMarkdown({ text, streaming, at }: { text: string; streaming: boolean; at: number }) {
-  const animate = useRef(at >= pageLoadedAt - 2000);
-  const [shown, setShown] = useState(() => (animate.current ? 0 : Number.MAX_SAFE_INTEGER));
-  const budget = useRef(1);
-  const last = useRef<number | null>(null);
-  const startedAt = useRef<number | null>(null);
-  const pausedUntil = useRef(0);
+interface Props {
+  text: string;
+  streaming: boolean;
+  animate: boolean;
+  turnId?: string;
+  onWord: (turnId: string) => void;
+}
+
+export const PacedMarkdown = memo(function PacedMarkdown({ text, streaming, animate, turnId, onWord }: Props) {
+  const [reduceMotion, setReduceMotion] = useState(reduced.matches);
+  const [skipped, setSkipped] = useState(false);
+  const enabled = animate && !skipped && !reduceMotion;
+  const tokens = useMemo(() => enabled ? tokenize(text) : [], [enabled, text]);
+  const [shown, setShown] = useState(1);
+  const clock = useRef({ started: 0, last: 0, budget: 0, revealed: 0 });
   const el = useRef<HTMLDivElement>(null);
   const revealedAt = useRef<number[]>([]);
-  const tokens = tokenize(text);
   const done = shown >= tokens.length;
 
   useEffect(() => {
-    if (!animate.current || done) {
-      last.current = null;
-      return;
-    }
-    let raf = 0;
-    const tick = (now: number) => {
-      const prev = last.current ?? now;
-      last.current = now;
-      startedAt.current ??= now;
-      const toks = tokenize(text);
-      setShown((s) => {
-        if (s >= toks.length) return s;
-        if (now < pausedUntil.current) return s;
-        const backlog = toks.length - s;
-        const wpm = Math.min(MAX_WPM, wpmAt(now - startedAt.current!) + backlog * BACKLOG_WPM_PER_WORD);
-        const rate = (wpm / 60000) * (toks[s]?.code ? CODE_SPEEDUP : 1);
-        budget.current += (now - prev) * rate;
-        let next = s;
-        while (budget.current >= 1 && next < toks.length) {
-          next++;
-          budget.current -= toks[next - 1]?.code ? 1 / CODE_SPEEDUP : 1;
-          const pause = next < toks.length ? toks[next - 1].pause : 0;
-          if (pause) {
-            pausedUntil.current = now + pause;
-            budget.current = Math.min(budget.current, 0);
-            break;
-          }
+    if (!animate) return;
+    const change = () => setReduceMotion(reduced.matches);
+    change();
+    reduced.addEventListener("change", change);
+    return () => reduced.removeEventListener("change", change);
+  }, [animate]);
+
+  useEffect(() => {
+    if (!enabled || !tokens.length) return;
+    const c = clock.current;
+    const now = performance.now();
+    if (!c.started) c.started = c.last = c.revealed = now;
+    if (done) return;
+    let next = shown;
+    let raf: number;
+    const tick = (time: number) => {
+      const previous = tokens[next - 1];
+      // The next chunk can supply punctuation or a paragraph break after the word appeared.
+      const resume = c.revealed + (previous?.pause ?? 0);
+      const elapsed = Math.max(0, time - Math.max(c.last, resume));
+      c.last = time;
+      const wpm = Math.min(MAX_WPM, wpmAt(time - c.started) + (tokens.length - next) * BACKLOG_WPM_PER_WORD);
+      c.budget += Math.min(100, elapsed) * wpm / 60000;
+      while (next < tokens.length && time >= resume) {
+        const cost = tokens[next].code ? 1 / CODE_SPEEDUP : 1;
+        if (c.budget < cost) break;
+        c.budget -= cost;
+        c.revealed = time;
+        if (tokens[next++].pause) {
+          c.budget = 0;
+          break;
         }
-        return Math.max(next, 1);
-      });
-      raf = requestAnimationFrame(tick);
+      }
+      setShown(next);
+      if (next < tokens.length) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [text, done]);
+  }, [tokens, enabled, done, shown]);
 
   const visible = done ? text : text.slice(0, tokens[shown - 1]?.end ?? 0);
-  const html = renderMarkdown(visible || "");
-
+  const html = useMemo(() => renderMarkdown(visible), [visible]);
+  const reported = useRef(false);
   useLayoutEffect(() => {
     const root = el.current;
-    if (!root || !animate.current) return;
+    if (!root) return;
+    if (!reported.current && turnId && /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(root.textContent ?? "")) {
+      reported.current = true;
+      requestAnimationFrame(() => {
+        if (root.isConnected) onWord(turnId);
+      });
+    }
+    if (!enabled) return;
     const now = performance.now();
     const times = revealedAt.current;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -118,7 +136,7 @@ export function PacedMarkdown({ text, streaming, at }: { text: string; streaming
           continue;
         }
         const age = now - times[index++];
-        if (age < FLY_MS) {
+        if (index > 1 && age < FLY_MS) {
           const span = document.createElement("span");
           span.className = "fly";
           span.style.animationDelay = `${-age}ms`;
@@ -129,15 +147,23 @@ export function PacedMarkdown({ text, streaming, at }: { text: string; streaming
       node.replaceWith(frag);
     }
     times.length = Math.min(times.length, index);
-  });
+  }, [html, enabled, turnId, onWord]);
 
+  const canSkip = enabled && (streaming || !done);
   return (
     <div
       ref={el}
       className="md"
-      title={streaming || !done ? "Click to show all" : undefined}
-      onClick={() => setShown(Number.MAX_SAFE_INTEGER)}
+      title={canSkip ? "Click to show all" : undefined}
+      onClick={canSkip ? () => setSkipped(true) : undefined}
+      tabIndex={canSkip ? 0 : undefined}
+      onKeyDown={(e) => {
+        if (canSkip && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          setSkipped(true);
+        }
+      }}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
-}
+});

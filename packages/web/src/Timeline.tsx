@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { Job, TimelineItem } from "../../server/src/protocol";
 import { Diff } from "./Diff";
 import { JobCard } from "./Jobs";
@@ -7,15 +7,20 @@ import { PacedMarkdown } from "./Paced";
 
 export function Timeline({
   items,
+  history,
+  onWord,
   jobs,
   onOpenFile,
   onCancelJob,
 }: {
   items: TimelineItem[];
+  history: Set<string>;
+  onWord: (turnId: string) => void;
   jobs: Job[];
   onOpenFile: (path: string) => void;
   onCancelJob: (id: string) => void;
 }) {
+  const last = items.at(-1);
   return (
     <div className="timeline">
       {items.map((it) => {
@@ -23,13 +28,18 @@ export function Timeline({
           case "user":
             return (
               <div key={it.id} className="msg user">
-                <div className="bubble">{it.text}</div>
+                <div className="bubble">{it.text}
+                  {it.delivery === "failed" && <div className="bad">Delivery failed</div>}
+                </div>
               </div>
             );
           case "agent":
             return (
               <div key={it.id} className="msg agent">
-                <PacedMarkdown text={it.text} streaming={it.streaming} at={it.at} />
+                <PacedMarkdown
+                  text={it.text} streaming={it.streaming} turnId={it.turnId} onWord={onWord}
+                  animate={it === last && !history.has(it.id)}
+                />
               </div>
             );
           case "reasoning":
@@ -54,32 +64,32 @@ export function Timeline({
   );
 }
 
-function Reasoning({ text }: { text: string }) {
+const Reasoning = memo(function Reasoning({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="reasoning" onClick={() => setOpen(!open)}>
-      <span className="label">{open ? "▾" : "▸"} thinking</span>
+    <div className="reasoning">
+      <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "▾" : "▸"} thinking</button>
       {open && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />}
     </div>
   );
-}
+});
 
-function Command({ item }: { item: Extract<TimelineItem, { kind: "command" }> }) {
+const Command = memo(function Command({ item }: { item: Extract<TimelineItem, { kind: "command" }> }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={`tool command ${item.status}`}>
-      <div className="tool-head" onClick={() => setOpen(!open)}>
+      <button className="tool-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className={`dot ${item.status}`} />
         <code className="cmd">{item.command}</code>
         {item.durationMs != null && <span className="muted">{(item.durationMs / 1000).toFixed(1)}s</span>}
         {item.exitCode != null && item.exitCode !== 0 && <span className="bad">exit {item.exitCode}</span>}
-      </div>
+      </button>
       {open && item.output && <pre className="output">{item.output}</pre>}
     </div>
   );
-}
+});
 
-function FileChangeCard({
+const FileChangeCard = memo(function FileChangeCard({
   item,
   onOpenFile,
 }: {
@@ -89,23 +99,23 @@ function FileChangeCard({
   const [open, setOpen] = useState(item.changes.length === 1);
   return (
     <div className={`tool filechange ${item.status}`}>
-      <div className="tool-head" onClick={() => setOpen(!open)}>
-        <span className={`dot ${item.status}`} />
-        <span>
-          {item.status === "running" ? "Editing" : "Edited"} {item.changes.length} file{item.changes.length === 1 ? "" : "s"}
-        </span>
+      <div className="tool-head">
+        <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className={`dot ${item.status}`} />
+          {item.status === "running" ? "Editing" : item.status === "failed" ? "Failed to edit" : "Edited"} {item.changes.length} file{item.changes.length === 1 ? "" : "s"}
+        </button>
         <span className="files">
           {item.changes.map((c) => (
-            <a
+            <button
               key={c.path}
-              className={`file ${c.kind}`}
+              className={`link file ${c.kind}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenFile(c.path);
               }}
             >
               {c.path.split("/").pop()}
-            </a>
+            </button>
           ))}
         </span>
       </div>
@@ -120,4 +130,4 @@ function FileChangeCard({
         ))}
     </div>
   );
-}
+});

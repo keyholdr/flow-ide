@@ -5,6 +5,7 @@ function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [active]);
@@ -12,22 +13,24 @@ function useNow(active: boolean) {
 }
 
 function elapsed(job: Job, now: number) {
-  const s = Math.round(((job.endedAt ?? now) - job.startedAt) / 1000);
+  const s = Math.max(0, Math.round(((job.endedAt ?? now) - job.startedAt) / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
 export function JobCard({ job, onCancel }: { job: Job; onCancel: () => void }) {
   const [open, setOpen] = useState(false);
-  const now = useNow(job.status === "running");
+  const now = useNow(!job.endedAt);
   const lastLine = job.tail.trimEnd().split("\n").pop() ?? "";
   return (
     <div className={`tool job ${job.status}`}>
-      <div className="tool-head" onClick={() => setOpen(!open)}>
-        <span className={`dot ${job.status}`} />
-        <span className="job-title">{job.title}</span>
-        <span className="muted">
-          {job.status === "running" ? "running in background" : job.status} · {elapsed(job, now)}
-        </span>
+      <div className="tool-head">
+        <button className="link job-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className={`dot ${job.status}`} />
+          <span className="job-title">{job.title}</span>
+          <span className="muted">
+            {job.status === "running" ? "running in background" : job.status} · {elapsed(job, now)}
+          </span>
+        </button>
         {job.status === "running" && (
           <button
             className="link"
@@ -52,7 +55,7 @@ export function JobCard({ job, onCancel }: { job: Job; onCancel: () => void }) {
 }
 
 export function JobsStrip({ jobs }: { jobs: Job[] }) {
-  const running = jobs.filter((j) => j.status === "running");
+  const running = jobs.filter((j) => !j.endedAt);
   const now = useNow(running.length > 0);
   if (running.length === 0) return null;
   return (

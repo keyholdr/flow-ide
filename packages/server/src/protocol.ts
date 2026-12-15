@@ -31,11 +31,12 @@ export interface AgentSettings {
 }
 
 export type TimelineItem =
-  | { kind: "user"; id: string; text: string; at: number }
-  | { kind: "agent"; id: string; text: string; streaming: boolean; at: number }
+  | { kind: "user"; id: string; delivery?: "sending" | "sent" | "failed"; text: string; at: number }
+  | { kind: "agent"; id: string; text: string; turnId?: string; streaming: boolean; at: number }
   | { kind: "reasoning"; id: string; text: string; at: number }
   | {
       kind: "command";
+      turnId?: string;
       id: string;
       command: string;
       status: "running" | "completed" | "failed";
@@ -44,7 +45,7 @@ export type TimelineItem =
       durationMs: number | null;
       at: number;
     }
-  | { kind: "fileChange"; id: string; changes: FileChange[]; status: "running" | "completed" | "failed"; at: number }
+  | { kind: "fileChange"; id: string; turnId?: string; changes: FileChange[]; status: "running" | "completed" | "failed"; at: number }
   | { kind: "job"; id: string; jobId: string; at: number }
   | { kind: "notice"; id: string; text: string; tone: "info" | "warn" | "error"; at: number };
 
@@ -54,7 +55,7 @@ export interface FileChange {
   diff: string;
 }
 
-export type JobStatus = "running" | "succeeded" | "failed" | "cancelled";
+export type JobStatus = "running" | "stopping" | "succeeded" | "failed" | "cancelled";
 
 export interface Job {
   id: string;
@@ -72,8 +73,7 @@ export interface TurnState {
   active: boolean;
   turnId: string | null;
   startedAt: number | null;
-  firstResponseMs: number | null;
-  latency: Latency | null;
+  clientId: string | null;
 }
 
 export interface Latency {
@@ -108,7 +108,7 @@ export type ServerMessage =
   | { type: "result"; reqId: string; ok: boolean; data?: unknown; error?: string };
 
 export type ClientMessage =
-  | { type: "send"; text: string }
+  | { type: "send"; text: string; reqId: string }
   | { type: "interrupt" }
   | { type: "typing" }
   | { type: "login" }

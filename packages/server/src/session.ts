@@ -11,7 +11,9 @@ export class Session {
   private listeners = new Set<(msg: ServerMessage) => void>();
   private state: SessionSnapshot;
   private timelineIndex = new Map<string, number>();
-  private pending: { at: number; ack: number | null; event: number | null } | null = null;
+  private sending = new Map<string, Promise<void>>();
+  private mutedJobs = new Set<string>();
+  private stoppingTurn: string | null = null;
 
   constructor(factory: AgentFactory, initialStatus: Pick<AgentStatus, "provider" | "box">) {
     this.state = {
@@ -28,7 +30,7 @@ export class Session {
       },
       timeline: [],
       jobs: [],
-      turn: { active: false, turnId: null, startedAt: null, firstResponseMs: null, latency: null },
+      turn: { active: false, turnId: null, startedAt: null, clientId: null },
       lastTurnDiff: null,
       login: null,
     };
@@ -37,6 +39,7 @@ export class Session {
       update: (job) => {
         const i = this.state.jobs.findIndex((j) => j.id === job.id);
         if (i === -1) {
+          if (this.stoppingTurn) this.mutedJobs.add(job.id);
           this.state.jobs.push({ ...job });
           this.upsert({ kind: "job", id: `j:${job.id}`, jobId: job.id, at: job.startedAt });
         } else {
@@ -45,6 +48,7 @@ export class Session {
         this.emit({ type: "job", job: { ...job } });
       },
       finished: (job) => {
+        if (this.mutedJobs.delete(job.id) || job.status === "cancelled" || this.state.status.connection !== "ready") return;
         this.agent.deliver(jobResultMessage(job)).catch((e) => {
           this.upsert(notice(`Couldn't hand job "${job.title}" back to the partner: ${e.message ?? e}`, "warn"));
         });
@@ -68,42 +72,64 @@ export class Session {
       await this.agent.start();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      this.setStatus({ connection: "error", detail: msg });
+      if (this.state.status.connection !== "error") this.setStatus({ connection: "error", detail: msg });
+    }
+  }
+
+  private async submit(reqId: string, raw: string): Promise<void> {
+    const text = raw.trim();
+    const id = `u:${reqId}`;
+    const index = this.timelineIndex.get(id);
+    const prev = index === undefined ? null : this.state.timeline[index];
+    if (!text || this.state.status.connection !== "ready") throw new Error("Partner unavailable.");
+    if (prev?.kind === "user") {
+      if (prev.text !== text) throw new Error("Message ID already used.");
+      if (prev.delivery === "sent") return;
+      const pending = this.sending.get(id);
+      if (pending) return pending;
+    }
+    const item = { kind: "user" as const, id, text, at: Date.now() };
+    this.upsert({ ...item, delivery: "sending" });
+    const sent = this.agent.send(text, id);
+    this.sending.set(id, sent);
+    try {
+      await sent;
+      this.upsert({ ...item, delivery: "sent" });
+    } catch (err) {
+      this.upsert({ ...item, delivery: "failed" });
+      throw err;
+    } finally {
+      this.sending.delete(id);
     }
   }
 
   async handle(msg: ClientMessage, reply: (m: ServerMessage) => void): Promise<void> {
     switch (msg.type) {
-      case "send": {
-        const text = msg.text.trim();
-        if (!text) return;
-        const clientId = `u:${randomUUID()}`;
-        this.upsert({ kind: "user", id: clientId, text, at: Date.now() });
-        const pending = { at: Date.now(), ack: null as number | null, event: null as number | null };
-        this.pending = pending;
-        try {
-          await this.agent.send(text, clientId);
-          pending.ack = Date.now() - pending.at;
-        } catch (e) {
-          this.pending = null;
-          this.upsert(notice(e instanceof Error ? e.message : String(e), "error"));
-        }
+      case "send":
+        await respond(reply, msg.reqId, () => this.submit(msg.reqId, msg.text));
         return;
-      }
       case "interrupt":
-        await this.agent.interrupt().catch(() => {});
+        if (!this.state.turn.active) return;
+        this.stoppingTurn = this.state.turn.turnId;
+        for (const j of this.state.jobs) {
+          if (!j.endedAt) this.mutedJobs.add(j.id);
+        }
+        await this.agent.interrupt().catch((e) => {
+          this.stoppingTurn = null;
+          this.upsert(notice(`Couldn't stop the turn: ${e.message ?? e}`, "error"));
+        });
         return;
       case "login":
         await this.agent.login().catch((e) => this.upsert(notice(`Sign-in failed: ${e.message ?? e}`, "error")));
         return;
       case "typing":
-        void this.agent.warm("typing").catch(() => {});
+        void this.agent.warm().catch(() => {});
         return;
       case "settings":
         await this.agent.configure(msg.settings).catch((e) => this.upsert(notice(String(e?.message ?? e), "error")));
         return;
       case "job/cancel":
-        this.jobs.cancel(msg.jobId);
+        await this.jobs.cancel(msg.jobId).catch((e) => this.upsert(notice(`Unable to stop the job: ${e.message ?? e}`, "error")));
         return;
       case "fs/search":
         await respond(reply, msg.reqId, () => this.agent.searchFiles(msg.query));
@@ -122,8 +148,9 @@ export class Session {
         this.emit({ type: "login", login: prompt });
       },
       item: (item) => {
-        if (item.kind !== "user") this.markEvent();
-        if (item.kind === "agent" && item.text) this.markFirstWord();
+        if (item.kind === "agent" || item.kind === "command" || item.kind === "fileChange") {
+          item.turnId = this.state.turn.turnId ?? undefined;
+        }
         this.upsert(item);
       },
       delta: (id, delta) => {
@@ -131,33 +158,33 @@ export class Session {
         if (i === undefined) return;
         const item = this.state.timeline[i];
         if (item.kind === "agent" || item.kind === "reasoning") item.text += delta;
-        else if (item.kind === "command") item.output += delta;
+        else if (item.kind === "command") item.output = (item.output + delta).slice(-64_000);
         else return;
-        this.markEvent();
-        if (item.kind === "agent" && delta.trim()) this.markFirstWord();
         this.emit({ type: "delta", id, delta });
       },
-      turnStarted: (turnId) => {
-        this.state.turn = { active: true, turnId, startedAt: Date.now(), firstResponseMs: this.state.turn.firstResponseMs, latency: this.state.turn.latency };
+      turnStarted: (turnId, clientId = null) => {
+        this.stoppingTurn = null;
+        this.state.turn = { active: true, turnId, startedAt: Date.now(), clientId };
         this.state.lastTurnDiff = null;
         this.emit({ type: "diff", diff: null });
         this.emit({ type: "turn", turn: { ...this.state.turn } });
       },
       turnEnded: (turnId, outcome, error) => {
-        if (this.pending && this.pending.event !== null) this.markFirstWord();
-        else this.pending = null;
-        if (this.state.turn.turnId === turnId) {
-          this.state.turn = { ...this.state.turn, active: false };
-          this.emit({ type: "turn", turn: { ...this.state.turn } });
-        }
+        if (this.state.turn.turnId !== turnId) return;
+        this.stoppingTurn = null;
+        this.state.turn = { ...this.state.turn, active: false };
+        this.emit({ type: "turn", turn: { ...this.state.turn } });
         for (const item of this.state.timeline) {
-          if (item.kind === "agent" && item.streaming) {
+          if ((item.kind === "command" || item.kind === "fileChange") && item.turnId === turnId && item.status === "running") {
+            this.upsert({ ...item, status: "failed" });
+          }
+          if (item.kind === "agent" && item.turnId === turnId && item.streaming) {
             item.streaming = false;
             this.emit({ type: "item", item: { ...item } });
           }
         }
         if (outcome === "failed") this.upsert(notice(error ?? "The turn failed.", "error"));
-        if (outcome === "interrupted") this.upsert(notice("Stopped.", "info"));
+        if (outcome === "interrupted") this.upsert(notice(this.mutedJobs.size ? "Turn stopped. Existing jobs can finish without restarting Flow." : "Stopped.", "info"));
       },
       diff: (diff) => {
         this.state.lastTurnDiff = diff;
@@ -166,26 +193,13 @@ export class Session {
     };
   }
 
-  private markEvent(): void {
-    if (this.pending && this.pending.event === null) this.pending.event = Date.now() - this.pending.at;
-  }
-
-  private markFirstWord(): void {
-    const p = this.pending;
-    if (!p) return;
-    this.pending = null;
-    const firstWordMs = Date.now() - p.at;
-    this.state.turn.firstResponseMs = firstWordMs;
-    this.state.turn.latency = { ackMs: p.ack, firstEventMs: p.event, firstWordMs };
-    this.emit({ type: "turn", turn: { ...this.state.turn } });
-  }
-
   private setStatus(patch: Partial<AgentStatus>): void {
     this.state.status = { ...this.state.status, ...patch };
     this.emit({ type: "status", status: { ...this.state.status } });
   }
 
   private upsert(item: TimelineItem): void {
+    if (item.kind === "command") item.output = item.output.slice(-64_000);
     const i = this.timelineIndex.get(item.id);
     if (i === undefined) {
       this.timelineIndex.set(item.id, this.state.timeline.length);

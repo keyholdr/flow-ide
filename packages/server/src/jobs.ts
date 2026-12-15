@@ -14,6 +14,7 @@ export class JobManager {
   private jobs = new Map<string, Job>();
   private handles = new Map<string, ExecHandle>();
   private counter = 0;
+  private stopping = new Map<string, Promise<void>>();
   private pendingUpdate = new Map<string, NodeJS.Timeout>();
 
   constructor(
@@ -30,6 +31,9 @@ export class JobManager {
   }
 
   start(command: string, title: string, cwd: string | null = null): Job {
+    if (typeof command !== "string" || !command.trim() || typeof title !== "string" || (cwd !== null && typeof cwd !== "string")) {
+      throw new Error("Expected a command, title and optional working directory.");
+    }
     const id = `job-${++this.counter}`;
     const job: Job = {
       id,
@@ -42,40 +46,48 @@ export class JobManager {
       endedAt: null,
       tail: "",
     };
-    this.jobs.set(id, job);
-    this.ev.update(job);
-
     const handle = this.exec(command, cwd, (chunk) => {
       job.tail = (job.tail + chunk).slice(-TAIL_LIMIT);
       this.scheduleUpdate(job);
     });
+    this.jobs.set(id, job);
     this.handles.set(id, handle);
-    handle.done
-      .then((code) => this.finish(job, code === 0 ? "succeeded" : "failed", code))
-      .catch((e) => {
-        job.tail += `\n[flow] ${e instanceof Error ? e.message : String(e)}`;
-        this.finish(job, "failed", null);
-      });
+    this.ev.update(job);
+    void handle.done.then(
+      (code) => this.finish(job, code),
+      (e) => this.finish(job, null, e),
+    );
     return job;
   }
 
-  cancel(id: string): boolean {
+  async cancel(id: string): Promise<boolean> {
     const job = this.jobs.get(id);
     const handle = this.handles.get(id);
     if (!job || !handle || job.status !== "running") return false;
-    job.status = "cancelled";
-    handle.cancel();
-    return true;
+    job.status = "stopping";
+    const stop = Promise.resolve().then(() => handle.cancel());
+    this.stopping.set(id, stop);
+    this.ev.update(job);
+    try {
+      await stop;
+      return true;
+    } catch (e) {
+      job.status = "running";
+      this.ev.update(job);
+      throw e;
+    } finally {
+      this.stopping.delete(id);
+    }
   }
 
-  private finish(job: Job, status: Job["status"], code: number | null): void {
-    if (job.endedAt) return;
-    if (job.status !== "cancelled") job.status = status;
+  private async finish(job: Job, code: number | null, error?: unknown): Promise<void> {
+    this.handles.delete(job.id);
+    await this.stopping.get(job.id)?.catch(() => {});
+    if (error) job.tail = (`${job.tail}\n[flow] ${error instanceof Error ? error.message : error}`).slice(-TAIL_LIMIT);
+    job.status = code === 0 ? "succeeded" : job.status === "stopping" && code !== null ? "cancelled" : "failed";
     job.exitCode = code;
     job.endedAt = Date.now();
-    this.handles.delete(job.id);
-    const t = this.pendingUpdate.get(job.id);
-    if (t) clearTimeout(t);
+    clearTimeout(this.pendingUpdate.get(job.id));
     this.pendingUpdate.delete(job.id);
     this.ev.update(job);
     this.ev.finished(job);
@@ -150,7 +162,7 @@ export class JobManager {
           required: ["job_id"],
           additionalProperties: false,
         },
-        handler: async (args: { job_id: string }) => ({ cancelled: this.cancel(args.job_id) }),
+        handler: async (args: { job_id: string }) => ({ cancelled: await this.cancel(args.job_id) }),
       },
     ];
   }
@@ -158,15 +170,11 @@ export class JobManager {
 
 export function tailLines(text: string, n: number): string {
   const lines = text.replace(/\s+$/, "").split("\n");
-  return lines.slice(-n).join("\n");
+  return lines.slice(-Math.max(1, Math.min(100, Math.trunc(n) || 40))).join("\n");
 }
 
 export function jobResultMessage(job: Job): string {
   const secs = Math.round(((job.endedAt ?? Date.now()) - job.startedAt) / 1000);
-  return [
-    `<flow_job_result job_id="${job.id}" title="${job.title.replace(/"/g, "'")}" status="${job.status}" exit_code="${job.exitCode ?? ""}" duration_s="${secs}">`,
-    tailLines(job.tail, 60),
-    "</flow_job_result>",
-    "This is an automatic message from Flow, not the user. Continue with the work it unblocks, and tell the user the outcome in a sentence.",
-  ].join("\n");
+  // Only Flow-generated identifiers and numeric results belong in an automatic input.
+  return `<flow_job_result job_id="${job.id}" status="${job.status}" exit_code="${job.exitCode ?? ""}" duration_s="${secs}" />`;
 }

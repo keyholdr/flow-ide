@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Composer } from "./Composer";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Diff, splitDiff } from "./Diff";
 import { Files } from "./Files";
 import { JobsStrip } from "./Jobs";
@@ -13,26 +14,46 @@ export function App() {
   const { state } = flow;
   const [panel, setPanel] = useState<Panel>(null);
   const [openPath, setOpenPath] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
 
-  const ready = state.status.connection === "ready";
+  const followNow = useRef(() => {});
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let raf = 0;
+    let lastPosition = el.scrollTop;
     const follow = () => {
+      raf = 0;
+      if (!stick.current) return;
       const target = el.scrollHeight - el.clientHeight;
       const gap = target - el.scrollTop;
-      if (stick.current && gap > 0.5) el.scrollTop = gap > el.clientHeight ? target : el.scrollTop + Math.max(1, gap * 0.24);
-      raf = requestAnimationFrame(follow);
+      if (gap <= 0.5) return;
+      el.scrollTop = reduced.matches || gap > el.clientHeight ? target : el.scrollTop + Math.max(1, gap * 0.24);
+      lastPosition = el.scrollTop;
+      if (target - el.scrollTop > 0.5) raf = requestAnimationFrame(follow);
     };
-    raf = requestAnimationFrame(follow);
-    return () => cancelAnimationFrame(raf);
+    const schedule = () => {
+      if (stick.current && !raf) raf = requestAnimationFrame(follow);
+    };
+    const onScroll = () => {
+      if (el.scrollTop < lastPosition - 0.5) stick.current = false;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) stick.current = true;
+      lastPosition = el.scrollTop;
+    };
+    followNow.current = () => { stick.current = true; schedule(); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    el.addEventListener("scroll", onScroll);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener("scroll", onScroll);
+      observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -45,37 +66,29 @@ export function App() {
         e.preventDefault();
         setPanel((p) => (p === "changes" ? null : "changes"));
       } else if (e.key === "Escape") {
-        if (state.turn.active) flow.send({ type: "interrupt" });
-        else if (panel) setPanel(null);
-        inputRef.current?.focus();
+        if (e.isComposing) return;
+        if (panel) setPanel(null);
+        else if (state.turn.active) flow.send({ type: "interrupt" });
+        requestAnimationFrame(() => inputRef.current?.focus());
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.turn.active, panel, flow]);
+  }, [state.turn.active, panel, flow.send]);
 
-  const allChanges = useMemo(() => {
-    const map = new Map<string, { path: string; diff: string }>();
-    for (const it of state.timeline) {
-      if (it.kind === "fileChange") for (const c of it.changes) map.set(c.path, { path: c.path, diff: c.diff });
-    }
-    return [...map.values()];
-  }, [state.timeline]);
-  const turnFiles = state.lastTurnDiff ? splitDiff(state.lastTurnDiff) : [];
-  const changeCount = turnFiles.length || allChanges.length;
-
-  const submit = () => {
-    const text = draft.trim();
-    if (!text || !ready) return;
-    flow.send({ type: "send", text });
-    setDraft("");
-    stick.current = true;
-  };
-
-  const openFile = (p: string) => {
+  const edits = useMemo(() => state.timeline.flatMap((it) =>
+    it.kind === "fileChange" && it.status === "completed" ? it.changes : []
+  ), [state.timeline]);
+  const latest = useMemo(() => splitDiff(state.lastTurnDiff ?? ""), [state.lastTurnDiff]);
+  const changes = edits.length ? edits : latest;
+  const revision = edits.filter((f) => f.path === openPath || f.path === `${state.status.cwd}/${openPath}`).length;
+  const changeCount = new Set(changes.map((f) => f.path)).size;
+  const openFile = useCallback((p: string) => {
     setOpenPath(p);
     setPanel("files");
-  };
+  }, []);
+  const cancelJob = useCallback((jobId: string) => flow.send({ type: "job/cancel", jobId }), [flow.send]);
+  const firstWord = flow.latency?.firstWordMs;
 
   const s = state.status;
   return (
@@ -85,9 +98,9 @@ export function App() {
           <span className={`pulse ${state.turn.active ? "on" : ""}`} /> Flow
         </div>
         <div className="meta">
-          {state.turn.firstResponseMs != null && (
-            <span className={state.turn.firstResponseMs < 1000 ? "good" : "slow"} title={latencyTitle(state.turn.latency)}>
-              {state.turn.firstResponseMs} ms
+          {firstWord != null && (
+            <span className={firstWord < 1000 ? "good" : "slow"} title={latencyTitle(flow.latency)}>
+              {firstWord} ms
             </span>
           )}
         </div>
@@ -101,21 +114,7 @@ export function App() {
         </nav>
       </header>
 
-      <main
-        className="conversation"
-        ref={scrollRef}
-        onWheel={(e) => {
-          if (e.deltaY < 0) stick.current = false;
-        }}
-        onTouchMove={() => (stick.current = false)}
-        onKeyDown={(e) => {
-          if (["ArrowUp", "PageUp", "Home"].includes(e.key)) stick.current = false;
-        }}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) stick.current = true;
-        }}
-      >
+      <main className="conversation" ref={scrollRef}>
         <div className="column">
           {state.timeline.length === 0 && (
             <div className="intro">
@@ -125,7 +124,7 @@ export function App() {
               </p>
             </div>
           )}
-          <Timeline items={state.timeline} jobs={state.jobs} onOpenFile={openFile} onCancelJob={(jobId) => flow.send({ type: "job/cancel", jobId })} />
+          <Timeline items={state.timeline} jobs={state.jobs} history={state.history} onWord={flow.onWord} onOpenFile={openFile} onCancelJob={cancelJob} />
           {state.turn.active && !state.timeline.some((t) => t.kind === "agent" && t.streaming) && <div className="thinking">working…</div>}
         </div>
       </main>
@@ -153,61 +152,27 @@ export function App() {
               )}
             </div>
           )}
-          <div className="input-row">
-            <textarea
-              ref={inputRef}
-              autoFocus
-              rows={1}
-              value={draft}
-              disabled={!ready}
-              placeholder={state.turn.active ? "Add to what Flow is doing… (Esc to stop)" : ready ? "What are we working on?" : ""}
-              onChange={(e) => {
-                if (!draft && e.target.value) flow.send({ type: "typing" });
-                setDraft(e.target.value);
-                e.target.style.height = "auto";
-                e.target.style.height = Math.min(e.target.scrollHeight, 240) + "px";
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-            />
-            {state.turn.active ? (
-              <button className="stop" onClick={() => flow.send({ type: "interrupt" })} title="Stop (Esc)">
-                Stop
-              </button>
-            ) : (
-              <button className="send" disabled={!ready || !draft.trim()} onClick={submit}>
-                Send
-              </button>
-            )}
-          </div>
-          <ModelBar status={s} onChange={(settings) => flow.send({ type: "settings", settings })} />
+          <Composer flow={flow} inputRef={inputRef} onSubmit={() => followNow.current()} />
+          {state.connected && <ModelBar status={s} onChange={(settings) => flow.send({ type: "settings", settings })} />}
+          <div className="corner"><span title={s.cwd ?? ""}>{s.box}</span>{s.account && <span>{s.account}</span>}</div>
         </div>
       </footer>
-
-      <div className="corner">
-        <span title={s.cwd ?? ""}>{s.box}</span>
-        {s.account ? (
-          <span>{s.account}</span>
-        ) : s.connection === "needs-login" ? (
-          <button className="link" onClick={() => flow.send({ type: "login" })}>
-            Sign in with ChatGPT
-          </button>
-        ) : null}
-      </div>
 
       {panel && (
         <aside className="panel">
           {panel === "changes" ? (
             <div className="changes-panel">
-              <div className="panel-title">{turnFiles.length ? "Changed in the latest turn" : "Changed this session"}</div>
-              {(turnFiles.length ? turnFiles : allChanges).map((f) => (
-                <div key={f.path} className="change">
+              <div className="panel-title">{edits.length ? "Applied edits this session" : "Latest turn diff"}</div>
+              {edits.length > 0 && latest.length > 0 && (
+                <details className="latest-diff">
+                  <summary>Combined diff for the latest turn</summary>
+                  <Diff diff={state.lastTurnDiff!} />
+                </details>
+              )}
+              {changes.map((f, i) => (
+                <div key={i} className="change">
                   <div className="change-path">
-                    <a onClick={() => openFile(f.path)}>{f.path}</a>
+                    <button className="link" onClick={() => openFile(f.path)}>{f.path}</button>
                   </div>
                   <Diff diff={f.diff} />
                 </div>
@@ -215,7 +180,7 @@ export function App() {
               {changeCount === 0 && <div className="empty muted">No changes yet.</div>}
             </div>
           ) : (
-            <Files flow={flow} openPath={openPath} onOpen={setOpenPath} />
+            <Files flow={flow} revision={revision} openPath={openPath} onOpen={setOpenPath} />
           )}
         </aside>
       )}
@@ -228,8 +193,8 @@ function latencyTitle(l: { ackMs: number | null; firstEventMs: number | null; fi
   const ms = (v: number | null) => (v == null ? "n/a" : `${v} ms`);
   return [
     "Time from your message to the partner's first word",
-    `Flow → codex accepted: ${ms(l.ackMs)}`,
-    `First sign of life (thinking or tool): ${ms(l.firstEventMs)}`,
+    `Send → acknowledgment: ${ms(l.ackMs)}`,
+    `First event: ${ms(l.firstEventMs)}`,
     `First word: ${ms(l.firstWordMs)}`,
   ].join("\n");
 }

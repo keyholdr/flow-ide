@@ -8,6 +8,7 @@ interface Pending {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   method: string;
+  timer?: NodeJS.Timeout;
 }
 
 export class RpcError extends Error {
@@ -31,18 +32,33 @@ export class RpcClient extends EventEmitter {
     private output: Writable,
   ) {
     super();
+    input.on("error", (e) => this.close(e));
+    output.on("error", (e) => this.close(e));
     const rl = createInterface({ input });
+    rl.on("error", (e) => this.close(e));
     rl.on("line", (line) => this.onLine(line));
     rl.on("close", () => this.close(new Error("app-server connection closed")));
   }
 
-  request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<T> {
     if (this.closed) return Promise.reject(new Error("app-server connection closed"));
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, method });
+    const abort = () => {
+      const call = this.pending.get(id);
+      if (!call) return;
+      this.pending.delete(id);
+      clearTimeout(call.timer);
+      if (method === "thread/sample") void this.request("thread/sample/cancel", { requestId: id }).catch(() => {});
+      call.reject(new Error(`${method}: ${signal?.aborted ? "cancelled" : "timed out"}`));
+    };
+    const result = new Promise<T>((resolve, reject) => {
+      const timer = timeoutMs ? setTimeout(abort, timeoutMs) : undefined;
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, method, timer });
       this.write({ id, method, params: params ?? {} });
     });
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+    return result.finally(() => signal?.removeEventListener("abort", abort));
   }
 
   notify(method: string, params?: unknown): void {
@@ -52,13 +68,21 @@ export class RpcClient extends EventEmitter {
   close(err: Error): void {
     if (this.closed) return;
     this.closed = true;
-    for (const p of this.pending.values()) p.reject(err);
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
     this.pending.clear();
     this.emit("close", err);
   }
 
   private write(msg: unknown): void {
-    this.output.write(JSON.stringify(msg) + "\n");
+    if (this.closed) return;
+    try {
+      this.output.write(JSON.stringify(msg) + "\n");
+    } catch (err) {
+      this.close(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   private onLine(line: string): void {
@@ -71,9 +95,11 @@ export class RpcClient extends EventEmitter {
       this.emit("stray", trimmed);
       return;
     }
+    if (!msg || typeof msg !== "object") return;
     if (msg.id !== undefined && msg.method === undefined) {
       const p = this.pending.get(msg.id);
       if (!p) return;
+      clearTimeout(p.timer);
       this.pending.delete(msg.id);
       if (msg.error) {
         p.reject(new RpcError(`${p.method}: ${msg.error.message ?? "error"}`, msg.error.code, msg.error.data));

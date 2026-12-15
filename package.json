@@ -12,10 +12,11 @@
     "build": "npm run build -w @flow-ide/web && npm run build -w @flow-ide/server",
     "dev": "npm run dev -w @flow-ide/web",
     "start": "node packages/server/dist/cli.js",
+    "premock": "npm run build",
     "mock": "node packages/server/dist/cli.js --mock",
     "typecheck": "npm run typecheck -w @flow-ide/server && npm run typecheck -w @flow-ide/web"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   }
 }

@@ -2,17 +2,37 @@ import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import type { Agent, AgentEvents, ExecHandle, FlowTool } from "./agent.js";
 import { PARTNER_INSTRUCTIONS } from "./agent.js";
-import type { Box } from "./box.js";
+import { projectPath, type Box } from "./box.js";
 import type { AgentSettings, FileChange, ModelOption, TimelineItem } from "./protocol.js";
 import { RpcClient, RpcError } from "./rpc.js";
 
 export interface CodexOptions {
   box: Box;
   model?: string;
+  warm?: boolean;
   tier: string;
   effort?: string;
   sandbox: "read-only" | "workspace-write" | "danger-full-access";
   tools: FlowTool[];
+}
+
+interface Model {
+  id: string;
+  model: string;
+  displayName: string;
+  description: string;
+  isDefault: boolean;
+  hidden: boolean;
+  serviceTiers: ModelOption["tiers"];
+  supportedReasoningEfforts: { reasoningEffort: string }[];
+  defaultReasoningEffort: string;
+}
+
+interface ThreadStart {
+  thread: { id: string };
+  model: string;
+  serviceTier: string | null;
+  sandbox: { type: string };
 }
 
 const VERSION = "0.1.0";
@@ -26,11 +46,14 @@ export class CodexAgent implements Agent {
   private cwd: string | null = null;
   private execs = new Map<string, (chunk: string) => void>();
   private execCounter = 0;
-  private knownClientIds = new Set<string>();
+  private loginId: string | null = null;
+  private sandbox: ThreadStart["sandbox"] | null = null;
+  private control = Promise.resolve();
+  private startingClient: string | null = null;
+  private lastTurn: string | null = null;
   private stderrTail: string[] = [];
   private lastActivity = 0;
-  private warming = false;
-  private threadParams: Record<string, unknown> = {};
+  private warming?: AbortController;
 
   constructor(
     private opts: CodexOptions,
@@ -55,9 +78,16 @@ export class CodexAgent implements Agent {
     const rpc = new RpcClient(proc.stdout!, proc.stdin!);
     this.rpc = rpc;
     rpc.on("notification", (method: string, params: any) => this.onNotification(method, params));
-    rpc.on("close", () => {
+    proc.once("error", (e) => rpc.close(e));
+    rpc.on("close", (error: Error) => {
+      this.rpc = null;
+      this.threadId = null;
+      this.loginId = null;
+      this.ev.login(null);
+      if (this.activeTurnId) this.ev.turnEnded(this.activeTurnId, "failed", error.message);
+      this.activeTurnId = null;
       const tail = this.stderrTail.slice(-5).join("\n");
-      this.ev.status({ connection: "error", detail: `codex app-server exited${tail ? `:\n${tail}` : ""}` });
+      this.ev.status({ connection: "error", detail: `Codex disconnected (${error.message}). Restart Flow to reconnect.\n${tail}` });
     });
     rpc.requestHandler = (method, params) => this.onServerRequest(method, params);
 
@@ -76,10 +106,23 @@ export class CodexAgent implements Agent {
   }
 
   async login(): Promise<void> {
-    const rpc = this.requireRpc();
-    const res: any = await rpc.request("account/login/start", { type: "chatgptDeviceCode" });
-    if (res.type === "chatgptDeviceCode") {
+    if (this.threadId || this.loginId !== null) return;
+    this.loginId = "";
+    this.ev.status({ connection: "starting", detail: "Requesting a sign-in code…" });
+    try {
+      const res = await this.requireRpc().request<{ type: string; loginId: string; verificationUrl: string; userCode: string }>(
+        "account/login/start", { type: "chatgptDeviceCode" },
+      );
+      if (res.type !== "chatgptDeviceCode" || !res.loginId || !res.verificationUrl.startsWith("https://")) {
+        throw new Error("Codex did not return a device code.");
+      }
+      this.loginId = res.loginId;
       this.ev.login({ verificationUrl: res.verificationUrl, userCode: res.userCode });
+      this.ev.status({ connection: "needs-login", detail: null });
+    } catch (err) {
+      this.loginId = null;
+      if (this.rpc) this.ev.status({ connection: "needs-login", detail: "Please try again." });
+      throw err;
     }
   }
 
@@ -89,7 +132,7 @@ export class CodexAgent implements Agent {
     this.ev.status({ account: accountLabel, detail: "Choosing model…" });
 
     const { model, tier, effort } = await this.chooseModel();
-    this.threadParams = {
+    const res = await rpc.request<ThreadStart>("thread/start", {
       model,
       serviceTier: tier,
       cwd: this.cwd,
@@ -103,46 +146,49 @@ export class CodexAgent implements Agent {
         description: t.description,
         inputSchema: t.inputSchema,
       })),
-    };
-    const res: any = await rpc.request("thread/start", this.threadParams);
+    });
     this.threadId = res.thread.id;
-    void this.warm("start");
+    this.sandbox = res.sandbox;
+    this.current.model = res.model ?? model;
+    this.current.tier = res.serviceTier;
     this.ev.status({
       connection: "ready",
       detail: null,
       model: res.model ?? model,
-      serviceTier: res.serviceTier ?? tier,
+      serviceTier: res.serviceTier,
       effort: effort ?? null,
     });
   }
 
-  private catalog: any[] = [];
+  private catalog: Model[] = [];
   private current: { model: string | undefined; tier: string | null; effort: string | null } = { model: undefined, tier: null, effort: null };
 
   private async chooseModel(): Promise<{ model: string | undefined; tier: string | null; effort: string | undefined }> {
     const rpc = this.requireRpc();
-    try {
-      const res: any = await rpc.request("model/list", { limit: 100 });
-      this.catalog = res.data ?? res.models ?? res.items ?? [];
-    } catch {
-    }
+    const res = await rpc.request<{ data: Model[] }>("model/list", { limit: 100 });
+    this.catalog = res.data;
+    if (!this.catalog.length && !this.opts.model) throw new Error("Codex returned an empty model list.");
     const want = this.opts.tier.toLowerCase().replace(/[^a-z]/g, "");
-    const offers = (m: any) => (m.serviceTiers ?? []).some((t: any) => [t.id, t.name].some((x: string) => x.toLowerCase().replace(/[^a-z]/g, "") === want));
+    const offers = (m: Model) => (m.serviceTiers ?? []).some((t) => [t.id, t.name].some((x: string) => x.toLowerCase().replace(/[^a-z]/g, "") === want));
     const model = this.opts.model
       ? this.findModel(this.opts.model)
       : this.catalog.find((m) => m.isDefault && offers(m)) ?? this.catalog.find((m) => !m.hidden && offers(m)) ?? this.catalog.find((m) => m.isDefault);
     const modelId: string | undefined = this.opts.model ?? model?.model ?? model?.id;
     const tier = this.resolveTier(model, this.opts.tier, true);
-    this.current = { model: modelId, tier, effort: this.opts.effort ?? null };
+    const effort = this.opts.effort ?? model?.defaultReasoningEffort;
+    if (model && effort && !model.supportedReasoningEfforts.some((e) => e.reasoningEffort === effort)) {
+      throw new Error(`Unsupported effort for ${modelId}. Choose ${model.supportedReasoningEfforts.map((e) => e.reasoningEffort).join(", ")}.`);
+    }
+    this.current = { model: modelId, tier, effort: effort ?? null };
     this.ev.status({ models: this.modelOptions() });
-    return { model: modelId, tier, effort: this.opts.effort };
+    return { model: modelId, tier, effort };
   }
 
-  private findModel(id: string | undefined): any {
+  private findModel(id: string | undefined): Model | undefined {
     return this.catalog.find((m) => m.id === id || m.model === id);
   }
 
-  private resolveTier(model: any, wanted: string, announce: boolean): string | null {
+  private resolveTier(model: Model | undefined, wanted: string, announce: boolean): string | null {
     const want = wanted.toLowerCase().replace(/[^a-z]/g, "");
     if (want === "default" || want === "standard" || want === "") return null;
     const tiers: { id: string; name: string }[] = model?.serviceTiers ?? [];
@@ -154,7 +200,6 @@ export class CodexAgent implements Agent {
       if (announce && norm(picked.id) !== want && norm(picked.name) !== want) this.ev.item(notice(`${wanted} isn't offered for ${name}; using ${picked.name}.`, "warn"));
       return picked.id;
     }
-    if (!model && this.catalog.length === 0) return want;
     if (announce) this.ev.item(notice(`${name} has no ${wanted} tier; using standard speed.`, "warn"));
     return null;
   }
@@ -166,8 +211,8 @@ export class CodexAgent implements Agent {
         id: m.model ?? m.id,
         name: m.displayName ?? m.model ?? m.id,
         description: m.description ?? "",
-        tiers: (m.serviceTiers ?? []).map((t: any) => ({ id: t.id, name: t.name })),
-        efforts: (m.supportedReasoningEfforts ?? []).map((e: any) => e.reasoningEffort),
+        tiers: (m.serviceTiers ?? []).map((t) => ({ id: t.id, name: t.name })),
+        efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
         defaultEffort: m.defaultReasoningEffort ?? null,
       }));
   }
@@ -177,28 +222,43 @@ export class CodexAgent implements Agent {
     if (settings.model !== undefined && settings.model !== next.model) {
       next.model = settings.model;
       const m = this.findModel(settings.model);
-      const prevTier = this.findModel(this.current.model)?.serviceTiers?.find((t: any) => t.id === this.current.tier);
+      if (!m || m.hidden) throw new Error("Model unavailable.");
+      const prevTier = this.findModel(this.current.model)?.serviceTiers?.find((t) => t.id === this.current.tier);
       next.tier = prevTier ? this.resolveTier(m, prevTier.name, false) ?? this.resolveTier(m, prevTier.id, false) : null;
-      if (next.effort && m?.supportedReasoningEfforts && !m.supportedReasoningEfforts.some((e: any) => e.reasoningEffort === next.effort)) next.effort = null;
+      if (next.effort && m?.supportedReasoningEfforts && !m.supportedReasoningEfforts.some((e) => e.reasoningEffort === next.effort)) next.effort = null;
     }
     if (settings.tier !== undefined) next.tier = settings.tier;
     if (settings.effort !== undefined) next.effort = settings.effort;
+    const model = this.findModel(next.model);
+    if (next.tier && !model?.serviceTiers.some((t) => t.id === next.tier)) throw new Error("Speed unavailable.");
+    next.effort ??= model?.defaultReasoningEffort ?? null;
+    if (next.effort && !model?.supportedReasoningEfforts.some((e) => e.reasoningEffort === next.effort)) {
+      throw new Error("Reasoning effort unavailable.");
+    }
     this.current = next;
     this.ev.status({ model: next.model ?? null, serviceTier: next.tier, effort: next.effort });
   }
 
   async send(text: string, clientId: string): Promise<void> {
-    await this.input(text, clientId);
+    await this.enqueue(() => this.input(text, clientId));
   }
 
   async deliver(text: string): Promise<void> {
-    await this.input(text, `flow:${randomUUID()}`);
+    await this.enqueue(() => this.input(text, `flow:${randomUUID()}`));
+  }
+
+  // Serialize only control RPCs, never the generation or job lifetime.
+  private enqueue(action: () => Promise<void>): Promise<void> {
+    this.warming?.abort();
+    const result = this.control.then(action);
+    this.control = result.catch(() => {});
+    return result;
   }
 
   private async input(text: string, clientId: string): Promise<void> {
     const rpc = this.requireRpc();
     if (!this.threadId) throw new Error("The partner isn't ready yet.");
-    this.knownClientIds.add(clientId);
+    this.lastActivity = Date.now();
     const input = [{ type: "text", text, text_elements: [] }];
     if (this.activeTurnId) {
       try {
@@ -211,10 +271,11 @@ export class CodexAgent implements Agent {
         return;
       } catch (e) {
         // The turn finished between our check and the request: start a fresh one.
-        if (!(e instanceof RpcError)) throw e;
+        if (!(e instanceof RpcError) || !/no active turn|turn (has )?(already )?(completed|ended)/i.test(e.message)) throw e;
       }
     }
-    const res: any = await rpc.request("turn/start", {
+    this.startingClient = clientId;
+    const res = await rpc.request<{ turn: { id: string; status: string } }>("turn/start", {
       threadId: this.threadId,
       input,
       clientUserMessageId: clientId,
@@ -222,75 +283,72 @@ export class CodexAgent implements Agent {
       serviceTier: this.current.tier,
       effort: this.current.effort,
     });
-    if (res?.turn?.id && res.turn.status === "inProgress") this.activeTurnId = res.turn.id;
+    if (res.turn.status === "inProgress" && this.lastTurn !== res.turn.id) this.activeTurnId = res.turn.id;
     this.lastActivity = Date.now();
   }
 
-  async warm(reason: "start" | "typing"): Promise<void> {
-    if (!this.rpc || !this.threadId || this.activeTurnId || this.warming) return;
-    if (reason === "typing" && Date.now() - this.lastActivity < WARM_TTL_MS) return;
-    this.warming = true;
+  async warm(): Promise<void> {
+    if (!this.opts.warm || !this.rpc || !this.threadId || !this.lastTurn || this.activeTurnId || this.warming) return;
+    if (Date.now() - this.lastActivity < WARM_TTL_MS) return;
     this.lastActivity = Date.now();
+    this.warming = new AbortController();
     try {
-      const rpc = this.rpc;
-      const fork: any = await rpc
-        .request("thread/fork", { threadId: this.threadId, experimentalPredictionMode: true, ephemeral: true, excludeTurns: true })
-        .catch(() => rpc.request("thread/start", { ...this.threadParams, model: this.current.model, ephemeral: true }));
-      const efforts: any[] = this.findModel(this.current.model)?.supportedReasoningEfforts ?? [];
-      await rpc.request("turn/start", {
-        threadId: fork.thread.id,
-        input: [{ type: "text", text: "Reply with only: ok", text_elements: [] }],
-        effort: efforts[0]?.reasoningEffort ?? this.current.effort,
-      });
-    } catch {
+      // Sampling discards attempted tool calls. Never fall back to a tool-enabled turn.
+      await this.rpc.request("thread/sample", {
+        threadId: this.threadId, expectedTurnId: this.lastTurn,
+        prompt: "Reply with only: ok", disableMcp: true,
+      }, 10_000, this.warming.signal);
     } finally {
-      this.warming = false;
+      this.warming = undefined;
     }
   }
 
-  async interrupt(): Promise<void> {
-    if (!this.rpc || !this.threadId || !this.activeTurnId) return;
-    await this.rpc.request("turn/interrupt", { threadId: this.threadId, turnId: this.activeTurnId });
+  interrupt(): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.threadId || !this.activeTurnId) return;
+      await this.requireRpc().request("turn/interrupt", { threadId: this.threadId, turnId: this.activeTurnId });
+    });
   }
 
   async searchFiles(query: string): Promise<string[]> {
-    const rpc = this.requireRpc();
-    const res: any = await rpc.request("fuzzyFileSearch", { query, roots: [this.cwd], cancellationToken: null });
-    return (res.files ?? []).slice(0, 50).map((f: any) => f.path);
+    if (!this.cwd) throw new Error("Project is not ready.");
+    const res = await this.requireRpc().request<{ files: { path: string; match_type: string }[] }>(
+      "fuzzyFileSearch", { query, roots: [this.cwd], cancellationToken: null },
+    );
+    return res.files.filter((f) => f.match_type === "file").slice(0, 50).map((f) => f.path);
   }
 
   async readFile(path: string): Promise<string> {
-    const rpc = this.requireRpc();
-    const abs = path.startsWith("/") ? path : `${this.cwd}/${path}`;
-    const res: any = await rpc.request("fs/readFile", { path: abs });
-    const buf = Buffer.from(res.dataBase64 ?? "", "base64");
-    if (buf.includes(0)) return "(binary file)";
-    return buf.subarray(0, 1_000_000).toString("utf8");
+    if (!this.cwd) throw new Error("Project is not ready.");
+    return this.opts.box.readFile(this.cwd, path);
   }
 
   exec(command: string, cwd: string | null, onOutput: (chunk: string) => void): ExecHandle {
     const rpc = this.requireRpc();
+    if (!this.cwd || !this.sandbox) throw new Error("Job permissions unavailable.");
+    const dir = projectPath(this.cwd, cwd ?? ".");
     const processId = `flow-job-${++this.execCounter}`;
     this.execs.set(processId, onOutput);
     const done = rpc
-      .request<any>("command/exec", {
-        command: ["bash", "-lc", command],
+      .request<{ exitCode: number; stdout: string; stderr: string }>("command/exec", {
+        command: ["bash", "-lc", 'cd -- "$1" && exec bash -c "$2"', "flow", dir, command],
         processId,
         streamStdoutStderr: true,
         disableTimeout: true,
         disableOutputCap: true,
-        cwd: cwd ?? this.cwd,
-      })
+        cwd: this.cwd,
+        sandboxPolicy: this.sandbox,
+      }, 0)
       .then((r) => {
         if (r.stdout) onOutput(r.stdout);
         if (r.stderr) onOutput(r.stderr);
-        return r.exitCode as number;
+        return r.exitCode;
       })
       .finally(() => this.execs.delete(processId));
     return {
       done,
-      cancel: () => {
-        void rpc.request("command/exec/terminate", { processId }).catch(() => {});
+      cancel: async () => {
+        await rpc.request("command/exec/terminate", { processId }, 10_000);
       },
     };
   }
@@ -306,6 +364,9 @@ export class CodexAgent implements Agent {
 
   private async onServerRequest(method: string, params: any): Promise<unknown> {
     if (method === "item/tool/call") {
+      if (!this.threadId || params?.threadId !== this.threadId || !this.activeTurnId || params.turnId !== this.activeTurnId) {
+        throw new Error("Ignoring a tool request outside the active Flow turn.");
+      }
       const tool = this.opts.tools.find((t) => t.name === params.tool);
       if (!tool) return { contentItems: [{ type: "inputText", text: `Unknown tool ${params.tool}` }], success: false };
       try {
@@ -320,10 +381,14 @@ export class CodexAgent implements Agent {
   }
 
   private onNotification(method: string, p: any): void {
-    if (p?.threadId && this.threadId && p.threadId !== this.threadId) return;
+    if (p?.threadId && p.threadId !== this.threadId) return;
+    if (p?.turnId && p.turnId !== this.activeTurnId) return;
     switch (method) {
       case "account/login/completed":
+        if (!this.loginId || p.loginId !== this.loginId) return;
+        this.loginId = null;
         if (p.success) {
+          this.ev.status({ connection: "starting", detail: "Finishing sign-in…" });
           this.ev.login(null);
           void this.rpc!
             .request<any>("account/read", {})
@@ -336,9 +401,11 @@ export class CodexAgent implements Agent {
         return;
       case "turn/started":
         this.activeTurnId = p.turn.id;
-        this.ev.turnStarted(p.turn.id);
+        this.ev.turnStarted(p.turn.id, this.startingClient);
+        this.startingClient = null;
         return;
       case "turn/completed": {
+        this.lastTurn = p.turn.id;
         this.lastActivity = Date.now();
         if (this.activeTurnId === p.turn.id) this.activeTurnId = null;
         const status = p.turn.status === "inProgress" ? "completed" : p.turn.status;
@@ -354,7 +421,7 @@ export class CodexAgent implements Agent {
         if (!item) return;
         if (item.kind === "user") {
           const clientId: string | null = p.item.clientId ?? null;
-          if (clientId && (this.knownClientIds.has(clientId) || clientId.startsWith("flow:"))) return;
+          if (clientId && (clientId.startsWith("u:") || clientId.startsWith("flow:"))) return;
         }
         this.ev.item(item);
         return;
@@ -417,7 +484,7 @@ function mapItem(it: any, completed: boolean): TimelineItem | null {
         kind: "fileChange",
         id: it.id,
         changes: (it.changes ?? []).map(
-          (c: any): FileChange => ({ path: c.path, kind: c.kind?.type ?? "update", diff: c.diff ?? "" }),
+          (c: any): FileChange => ({ path: c.kind?.move_path ?? c.path, kind: c.kind?.type ?? "update", diff: c.diff ?? "" }),
         ),
         status: it.status === "inProgress" ? "running" : it.status === "completed" ? "completed" : completed ? "failed" : "running",
         at,

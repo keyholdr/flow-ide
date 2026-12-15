@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { readdir } from "node:fs/promises";
+import { readLocalFile } from "./box.js";
+import { join, relative } from "node:path";
 import type { Agent, AgentEvents, ExecHandle, FlowTool } from "./agent.js";
 import type { AgentSettings, AgentStatus } from "./protocol.js";
 
@@ -10,6 +11,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export class MockAgent implements Agent {
   private turn: string | null = null;
   private queue: string[] = [];
+  private children = new Set<ReturnType<typeof spawn>>();
 
   constructor(
     private ev: AgentEvents,
@@ -47,40 +49,37 @@ export class MockAgent implements Agent {
     this.ev.status(patch);
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, clientId: string): Promise<void> {
     if (this.turn) {
-      this.queue.push(text);
+      this.queue.push(`Noted, folding that in: "${text}".`);
       return;
     }
-    void this.runTurn(text);
+    void this.runTurn(text, clientId);
   }
 
   async deliver(text: string): Promise<void> {
-    const m = /status="(\w+)"/.exec(text);
-    const title = /title="([^"]*)"/.exec(text)?.[1] ?? "job";
-    const lines = text.split("\n").slice(1, -2).filter(Boolean);
-    void this.runTurn(null, async (say) => {
-      if (m?.[1] === "succeeded") {
-        await say(`**${title}** finished cleanly. Last line: \`${lines[lines.length - 1] ?? ""}\`. We're good to keep going.`);
-      } else {
-        await say(`**${title}** ended with status \`${m?.[1]}\`. Here's the tail:\n\n\`\`\`\n${lines.slice(-5).join("\n")}\n\`\`\``);
-      }
-    });
+    const name = /job_id="([^"]*)"/.exec(text)?.[1] ?? "Job";
+    const status = /status="(\w+)"/.exec(text)?.[1];
+    const result = `**${name}** finished with status ${status}.`;
+    if (this.turn) this.queue.push(result);
+    else void this.runTurn(null, null, result);
   }
 
   async interrupt(): Promise<void> {
     if (this.turn) {
       const t = this.turn;
       this.turn = null;
+      this.queue = [];
       this.ev.turnEnded(t, "interrupted");
     }
   }
 
-  private async runTurn(text: string | null, script?: (say: (s: string) => Promise<void>) => Promise<void>) {
+  private async runTurn(text: string | null, clientId: string | null, result?: string) {
     const turnId = `t:${randomUUID()}`;
     this.turn = turnId;
-    this.ev.turnStarted(turnId);
+    this.ev.turnStarted(turnId, clientId);
     const say = async (s: string) => {
+      if (this.turn !== turnId) return;
       const id = `a:${randomUUID()}`;
       this.ev.item({ kind: "agent", id, text: "", streaming: true, at: Date.now() });
       for (const word of s.split(/(?<=\s)/)) {
@@ -88,16 +87,19 @@ export class MockAgent implements Agent {
         this.ev.delta(id, word);
         await sleep(12);
       }
+      if (this.turn !== turnId) return;
       this.ev.item({ kind: "agent", id, text: s, streaming: false, at: Date.now() });
     };
 
     await sleep(120);
-    if (script) {
-      await script(say);
+    if (this.turn !== turnId) return;
+    if (result) {
+      await say(result);
     } else if (text) {
       const lower = text.toLowerCase();
       if (/\b(tests?|build|ci)\b/.test(lower)) {
         await say("Starting the test suite in the background so we don't sit and wait.");
+        if (this.turn !== turnId) return;
         const startJob = this.tools.find((t) => t.name === "start_job")!;
         await startJob.handler({
           title: "unit tests",
@@ -108,6 +110,7 @@ export class MockAgent implements Agent {
         );
       } else if (/\b(fix|edit|change|rename|add)\b/.test(lower)) {
         await say("I'll make a small change to `src/greet.ts`: trim the name before greeting, so stray whitespace doesn't leak into the output.");
+        if (this.turn !== turnId) return;
         const diff = [
           "--- a/src/greet.ts",
           "+++ b/src/greet.ts",
@@ -120,6 +123,7 @@ export class MockAgent implements Agent {
         const id = `f:${randomUUID()}`;
         this.ev.item({ kind: "fileChange", id, changes: [{ path: "src/greet.ts", kind: "update", diff }], status: "running", at: Date.now() });
         await sleep(150);
+        if (this.turn !== turnId) return;
         this.ev.item({ kind: "fileChange", id, changes: [{ path: "src/greet.ts", kind: "update", diff }], status: "completed", at: Date.now() });
         this.ev.diff(diff);
         await say("Done. One line in `src/greet.ts`: `name` is trimmed before it's interpolated. Nothing else changed.");
@@ -129,7 +133,7 @@ export class MockAgent implements Agent {
     }
     while (this.queue.length && this.turn === turnId) {
       const next = this.queue.shift()!;
-      await say(`Noted, folding that in: "${next}".`);
+      await say(next);
     }
     if (this.turn === turnId) {
       this.turn = null;
@@ -146,7 +150,7 @@ export class MockAgent implements Agent {
         if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "dist") continue;
         const p = join(d, e.name);
         if (e.isDirectory()) await walk(p, depth + 1);
-        else if (relative(this.dir, p).toLowerCase().includes(q)) out.push(relative(this.dir, p));
+        else if (e.isFile() && relative(this.dir, p).toLowerCase().includes(q)) out.push(relative(this.dir, p));
       }
     };
     await walk(this.dir, 0);
@@ -154,20 +158,24 @@ export class MockAgent implements Agent {
   }
 
   async readFile(path: string): Promise<string> {
-    const abs = resolve(this.dir, path);
-    if (!abs.startsWith(resolve(this.dir))) throw new Error("Outside the project");
-    const s = await stat(abs);
-    if (s.size > 1_000_000) return "(file too large to preview)";
-    return readFile(abs, "utf8");
+    return readLocalFile(this.dir, path);
   }
 
   exec(command: string, cwd: string | null, onOutput: (chunk: string) => void): ExecHandle {
     const child = spawn("bash", ["-lc", command], { cwd: cwd ?? this.dir });
     child.stdout.on("data", (d) => onOutput(d.toString()));
     child.stderr.on("data", (d) => onOutput(d.toString()));
-    const done = new Promise<number>((res) => child.on("close", (code) => res(code ?? 1)));
-    return { done, cancel: () => child.kill("SIGTERM") };
+    this.children.add(child);
+    const done = new Promise<number>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => resolve(code ?? 1));
+    }).finally(() => this.children.delete(child));
+    return { done, cancel: async () => {
+      if (!child.kill("SIGTERM")) throw new Error("The process has already exited.");
+    } };
   }
 
-  stop(): void {}
+  stop(): void {
+    for (const child of this.children) child.kill("SIGTERM");
+  }
 }
